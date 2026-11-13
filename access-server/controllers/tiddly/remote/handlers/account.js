@@ -13,6 +13,9 @@
  *                                  with "groups" (lib/acl.js groupsForChange), but
  *                                  without sending the tiddler text - safe for
  *                                  tiddlers whose text is not loaded in the browser.
+ *
+ * Group names (step 08b): a normal user only sees their own groups and public groups
+ * in these replies (lib/acl.js visibleGroups).
  */
 const log = require('../../../../lib/log_helper');
 const request = require('../../../../lib/request');
@@ -24,13 +27,15 @@ const acl = require('../../../../lib/acl');
 function access(ctx) {
 	const user = ctx.user;
 	const record = users.getUser(user.username);
+	const defs = users.loadGroups().groups;
+	const shown = t => acl.visibleGroups(user, acl.tiddlerGroups(t), defs);
 	const all = storage.listAll()
 		.filter(t => acl.canAccess(user, t))
 		.sort((a, b) => a.title.localeCompare(b.title));
 	const owned = all.filter(t => acl.isOwner(user, t))
-		.map(t => ({ title: t.title, groups: acl.tiddlerGroups(t), modified: t.modified || null }));
+		.map(t => ({ title: t.title, groups: shown(t), modified: t.modified || null }));
 	const accessible = all
-		.map(t => ({ title: t.title, groups: acl.tiddlerGroups(t), owner: t.owner || null, modified: t.modified || null }));
+		.map(t => ({ title: t.title, groups: shown(t), owner: t.owner || null, modified: t.modified || null }));
 	response.ok(ctx, {
 		username: user.username,
 		isAdmin: user.isAdmin,
@@ -62,7 +67,7 @@ function setMyTiddlerGroups(ctx) {
 	tiddler.groups = change.groups;
 	storage.put(tiddler);
 	log.notice(ctx, 'GROUPS ', ctx.user.username, ': "', b.title, '" -> [', change.groups.join(','), ']');
-	response.ok(ctx, { title: b.title, groups: change.groups });
+	response.ok(ctx, { title: b.title, groups: acl.visibleGroups(ctx.user, change.groups, users.loadGroups().groups) });
 }
 
 module.exports = { access, setMyTiddlerGroups };

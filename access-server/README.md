@@ -4,9 +4,46 @@ Remote storage server for `zzz_RemoteStoragePlugin` (v1.10.0+) that adds
 **users, groups and an admin panel**. It is built step by step
 (see `paste_ready/` and `ACCESS_CONTROL_ROADMAP.md`).
 
-Current state (step 08): everything below, plus the **admin panel** at
+Current state (step 08b): everything below, plus **group visibility** and **join requests**
+(see "Company groups and join requests"), the **admin panel** at
 `http://localhost:3001/admin/` (see "Admin panel"), **tiddler ownership** and **My access**
 (step 07b, see "Ownership"), and the **admin API** (step 07, see "Admin API").
+
+## Company groups and join requests (users mode, step 08b)
+
+Every group has a **visibility**:
+
+| Visibility | Who sees the group | Who can become a member |
+|---|---|---|
+| `public` | every logged-in user (in the wiki: backstage -> remote storage -> Company groups) | anyone: users **ask to join**, an administrator approves |
+| `private` | its members and administrators | only an administrator adds people |
+| `admin` | administrators only | administrators only (a normal user can never be added) |
+
+- Groups created before step 08b (no `visibility` in `groups.json`) count as **public**.
+  New groups default to **private** (API and CLI); the panel asks.
+- A user asks to join a public group, with an optional message (500 characters). One
+  open request per group; it can be withdrawn. Administrators approve or reject (with an
+  optional reason) in the admin panel's **Join requests** tab; approving adds the group to
+  the user at once (also their default group if they had none).
+- Making a public group private or administrators-only closes its open requests (rejected,
+  "The group is no longer open for requests"). A group cannot become administrators-only
+  while normal users are members (409 names them).
+- Group **names** a user may not see are left out of replies (tiddler list/get/save,
+  My access): a normal user sees only their own groups and public groups. The tiddler
+  keeps all its groups; access rules are unchanged.
+- Asking for a private, administrators-only or missing group gives the same 404
+  "No such group", so hidden group names cannot be discovered.
+
+| Method | Path | Body | DATA |
+|---|---|---|---|
+| GET | `/api/me/groups` | | `{username, isAdmin, myGroups, groups:[{name, description, visibility, member, pending, canRequest}], pendingCount}` |
+| POST | `/api/me/group-requests` | `{group, message?}` | `{request}` |
+| DELETE | `/api/me/group-requests/<id>` | | `{request}` (status `cancelled`) |
+| GET | `/api/admin/group-requests` | (`?status=pending`) | `[ {id, username, group, message, status, created, decided, decidedBy, reason} ]` |
+| PUT | `/api/admin/group-requests/<id>` | `{action: "approve"\|"reject", reason?}` | `{request}` |
+
+Request status: `pending`, `approved`, `rejected`, `cancelled` (withdrawn by the user).
+Requests of a deleted user or group are removed with it.
 
 ## Admin panel (users mode, step 08)
 
@@ -17,7 +54,8 @@ Open `http://localhost:3001/admin/` in a browser and log in as an administrator.
 | First run | With no users yet: create the first administrator (only in a browser on the server computer) |
 | Login | Administrators only; a normal account gets "This account is not an administrator" |
 | Users | Add, edit (groups, default group, administrator, disabled, new password), delete |
-| Groups | Add, edit description, delete (a group in use shows the counts and asks again before force-deleting) |
+| Groups | Add, edit description and visibility, delete (a group in use shows the counts and asks again before force-deleting) |
+| Join requests | Open requests from the wiki (step 08b): approve or reject with a reason; "show handled requests too" for the history |
 | Tiddlers | Filter (title, tag, group, owner), "only without a group", select rows, then add / remove / set groups or set the owner |
 
 - Plain HTML/CSS/JS in `public/admin/` (no build step), served by `server.js` from the
@@ -158,9 +196,9 @@ not accepted in users mode.
 | POST | `/api/admin/users` | `{username, password, groups?, defaultGroup?, isAdmin?}` | `{user}` |
 | PUT | `/api/admin/users/<name>` | any of `{password, groups, defaultGroup, isAdmin, disabled}` | `{user}` |
 | DELETE | `/api/admin/users/<name>` | | `{deleted}` |
-| GET | `/api/admin/groups` | | `[ {name, description, created, users, tiddlers} ]` |
-| POST | `/api/admin/groups` | `{name, description?}` | `{group}` |
-| PUT | `/api/admin/groups/<name>` | `{description}` | `{group}` |
+| GET | `/api/admin/groups` | | `[ {name, description, visibility, created, users, tiddlers, pendingRequests} ]` |
+| POST | `/api/admin/groups` | `{name, description?, visibility?}` (default `private`) | `{group}` |
+| PUT | `/api/admin/groups/<name>` | `{description?, visibility?}` | `{group, closedRequests}` |
 | DELETE | `/api/admin/groups/<name>` | (`?force=true` if in use) | `{deleted, removedFromUsers, removedFromTiddlers}` |
 | GET | `/api/admin/tiddlers` | (`?ungrouped=true`) | `[ {title, groups, owner, modified, modifier, tags} ]` |
 | PUT | `/api/admin/tiddler-groups` | `{titles: [...], groups: [...], mode: "set"/"add"/"remove"}` | `{updated, notFound}` |
@@ -187,7 +225,9 @@ account or setup from another computer, 404 not found, 405 wrong method,
 <DATA_DIR>/tiddlers/<title>.json   one file per tiddler (format of remote-server-example + "groups": [...])
 <DATA_DIR>/users.json              { "version": 1, "users": { "<name>": { passwordHash, groups,
                                      defaultGroup, isAdmin, disabled, created } } }
-<DATA_DIR>/groups.json             { "version": 1, "groups": { "<name>": { description, created } } }
+<DATA_DIR>/groups.json             { "version": 1, "groups": { "<name>": { description, visibility, created } } }
+<DATA_DIR>/requests.json           { "version": 1, "requests": [ { id, username, group, message, status,
+                                     created, decided, decidedBy, reason } ] }   (step 08b)
 ```
 
 Passwords are stored only as `pbkdf2$20000$<salt hex>$<hash hex>` (PBKDF2-HMAC-SHA256),
@@ -209,6 +249,7 @@ the same format the later OpenResty server uses. Never commit `DATA_DIR`.
 | `lib/users.js` | users.json, groups.json | `users.lua` |
 | `lib/sessions.js` | login tokens in memory | `lua_shared_dict sessions` |
 | `lib/auth.js` | `required` / `adminOnly` wrappers | `auth.lua` |
-| `lib/acl.js` | group access rules | `acl.lua` |
+| `lib/acl.js` | group access rules, which group names a user may see | `acl.lua` |
+| `lib/requests.js` | requests.json (join requests) | `requests.lua` |
 | `tools/users_cli.js`, `tools/tiddlers_cli.js` | command-line management | (optional `resty` scripts) |
 | `public/admin/` (index.html, admin.css, admin.js) | admin panel, static files | `html/admin/` + `location /admin/` |

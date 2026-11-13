@@ -6,20 +6,27 @@
  *   PUT    /api/admin/users/<name>          any of {password, groups, defaultGroup, isAdmin, disabled}
  *   DELETE /api/admin/users/<name>
  *
- *   GET    /api/admin/groups                list groups with number of users and tiddlers
- *   POST   /api/admin/groups                {name, description?}
- *   PUT    /api/admin/groups/<name>         {description}
+ *   GET    /api/admin/groups                list groups with visibility, number of users, tiddlers
+ *                                            and pending join requests
+ *   POST   /api/admin/groups                {name, description?, visibility?}   (default visibility "private")
+ *   PUT    /api/admin/groups/<name>         {description?, visibility?}
  *   DELETE /api/admin/groups/<name>         refused (409) while in use, unless ?force=true
  *
  *   GET    /api/admin/tiddlers              every tiddler with its groups and owner (?ungrouped=true: only no-group ones)
  *   PUT    /api/admin/tiddler-groups        {titles: [...], groups: [...], mode: "set"|"add"|"remove"}
  *   PUT    /api/admin/tiddler-owner         {titles: [...], owner: "<username>" | null}   (step 07b)
  *
+ *   GET    /api/admin/group-requests        join requests, newest first (?status=pending: only open ones)
+ *   PUT    /api/admin/group-requests/<id>   {action: "approve" | "reject", reason?}            (step 08b)
+ *
  * Safety rules
  *   - There is always at least one active (not disabled) administrator.
  *   - Administrators cannot delete, disable or demote THEMSELVES (another admin must),
  *     so nobody locks themselves out by accident.
  *   - Groups given for users or tiddlers must exist (create the group first).
+ *   - Administrators-only groups (visibility "admin") can only have administrators as
+ *     members: giving one to a normal user, or removing administrator rights from a
+ *     member, is refused (step 08b).
  *   - Deleting or disabling a user, or changing their password, ends their logins.
  *   - Every change is written to the server log as  ADMIN <who>: <what>.
  *
@@ -34,9 +41,11 @@ const sessions = require('../../../../lib/sessions');
 const users = require('../../../../lib/users');
 const auth = require('../../../../lib/auth');
 const acl = require('../../../../lib/acl');
+const requests = require('../../../../lib/requests');
 
 const USERS_PREFIX = '/api/admin/users/';
 const GROUPS_PREFIX = '/api/admin/groups/';
+const REQUESTS_PREFIX = '/api/admin/group-requests/';
 
 // The admin API manages users.json, which only exists in users mode
 function usersModeOnly(handler) {
@@ -82,6 +91,14 @@ function fixDefault(groups, wanted) {
 	return groups[0] || null;
 }
 
+// Error text if a NON-administrator would be in administrators-only groups, else null
+function adminGroupProblem(isAdmin, groups) {
+	if (isAdmin) return null;
+	const bad = users.adminOnlyGroups(groups);
+	return bad.length ? 'Only administrators can be members of ' + bad.join(', ') +
+		' (administrators-only group' + (bad.length > 1 ? 's' : '') + ')' : null;
+}
+
 function nameFrom(ctx, prefix) {
 	const name = request.titleFromUri(ctx, prefix);
 	return name === null ? '' : users.normalizeName(name);
@@ -114,6 +131,8 @@ function createUser(ctx) {
 	if (b.defaultGroup && groups.indexOf(String(b.defaultGroup).toLowerCase()) === -1) {
 		return response.error(ctx, 400, 'defaultGroup must be one of the user\'s groups');
 	}
+	const adminProblem = adminGroupProblem(b.isAdmin === true, groups);
+	if (adminProblem) return response.error(ctx, 400, adminProblem);
 	data.users[name] = {
 		passwordHash: crypto.hashPassword(b.password),
 		groups: groups,
@@ -160,6 +179,11 @@ function updateUser(ctx) {
 		if (g.error) return response.error(ctx, 400, g.error);
 		groups = g.groups;
 	}
+	const willBeAdmin = b.isAdmin !== undefined ? b.isAdmin : !!u.isAdmin;
+	const adminProblem = adminGroupProblem(willBeAdmin, groups);
+	if (adminProblem) {
+		return response.error(ctx, 400, adminProblem + (demoting ? '. Remove "' + name + '" from them first.' : ''));
+	}
 	let defaultGroup = u.defaultGroup || null;
 	if (b.defaultGroup !== undefined) {
 		const wanted = b.defaultGroup === null || b.defaultGroup === '' ? null : String(b.defaultGroup).toLowerCase();
@@ -193,7 +217,8 @@ function deleteUser(ctx) {
 	delete data.users[name];
 	users.saveUsers(data);
 	sessions.destroyUser(name);
-	audit(ctx, 'deleted user "' + name + '"');
+	const dropped = requests.removeWhere(r => r.username === name);
+	audit(ctx, 'deleted user "' + name + '"' + (dropped ? ' (and ' + dropped + ' join request(s))' : ''));
 	response.ok(ctx, { deleted: name });
 }
 
@@ -202,22 +227,47 @@ function deleteUser(ctx) {
 function usage() {
 	const data = users.loadUsers();
 	const all = storage.listAll();
+	const open = requests.load().requests.filter(r => r.status === 'pending');
 	return function(group) {
 		return {
 			users: Object.keys(data.users).filter(n => (data.users[n].groups || []).indexOf(group) !== -1).length,
-			tiddlers: all.filter(t => acl.tiddlerGroups(t).indexOf(group) !== -1).length
+			tiddlers: all.filter(t => acl.tiddlerGroups(t).indexOf(group) !== -1).length,
+			pendingRequests: open.filter(r => r.group === group).length
 		};
 	};
+}
+
+// A group as sent to the admin panel
+function groupInfo(name, record, counts) {
+	return Object.assign({
+		name: name,
+		description: record.description || '',
+		visibility: users.groupVisibility(record),
+		created: record.created || null
+	}, counts);
+}
+
+// Close the open join requests for a group that is no longer public
+function closeRequestsOf(ctx, group, reason) {
+	const data = requests.load();
+	let closed = 0;
+	data.requests.forEach(r => {
+		if (r.status === 'pending' && r.group === group) {
+			r.status = 'rejected';
+			r.decided = new Date().toISOString();
+			r.decidedBy = ctx.user.username;
+			r.reason = reason;
+			closed++;
+		}
+	});
+	if (closed) requests.save(data);
+	return closed;
 }
 
 function listGroups(ctx) {
 	const groups = users.loadGroups().groups;
 	const count = usage();
-	const list = Object.keys(groups).sort().map(name => Object.assign({
-		name: name,
-		description: groups[name].description || '',
-		created: groups[name].created || null
-	}, count(name)));
+	const list = Object.keys(groups).sort().map(name => groupInfo(name, groups[name], count(name)));
 	response.ok(ctx, list);
 }
 
@@ -228,12 +278,15 @@ function createGroup(ctx) {
 	const problem = users.checkGroupName(name);
 	if (problem) return response.error(ctx, 400, problem);
 	const description = typeof b.description === 'string' ? b.description.trim().slice(0, 500) : '';
+	const visibility = b.visibility === undefined ? 'private' : b.visibility;
+	const vProblem = users.checkVisibility(visibility);
+	if (vProblem) return response.error(ctx, 400, vProblem);
 	const data = users.loadGroups();
 	if (data.groups[name]) return response.error(ctx, 409, 'A group named "' + name + '" already exists');
-	data.groups[name] = { description: description, created: new Date().toISOString() };
+	data.groups[name] = { description: description, visibility: visibility, created: new Date().toISOString() };
 	users.saveGroups(data);
-	audit(ctx, 'created group "' + name + '"');
-	response.ok(ctx, { group: Object.assign({ name: name }, data.groups[name], { users: 0, tiddlers: 0 }) });
+	audit(ctx, 'created group "' + name + '" (' + visibility + ')');
+	response.ok(ctx, { group: groupInfo(name, data.groups[name], { users: 0, tiddlers: 0, pendingRequests: 0 }) });
 }
 
 function updateGroup(ctx) {
@@ -242,11 +295,45 @@ function updateGroup(ctx) {
 	if (!data.groups[name]) return response.error(ctx, 404, 'No group named "' + name + '"');
 	const b = bodyObject(ctx);
 	if (!b) return;
-	if (typeof b.description !== 'string') return response.error(ctx, 400, 'description must be text');
-	data.groups[name].description = b.description.trim().slice(0, 500);
+	if (b.description === undefined && b.visibility === undefined) {
+		return response.error(ctx, 400, 'Give description and/or visibility');
+	}
+	if (b.description !== undefined && typeof b.description !== 'string') return response.error(ctx, 400, 'description must be text');
+	const before = users.groupVisibility(data.groups[name]);
+	const visibility = b.visibility === undefined ? before : b.visibility;
+	const vProblem = users.checkVisibility(visibility);
+	if (vProblem) return response.error(ctx, 400, vProblem);
+
+	// Administrators-only: refused while normal users are members
+	if (visibility === 'admin' && before !== 'admin') {
+		const userData = users.loadUsers();
+		const normal = Object.keys(userData.users).filter(n =>
+			!userData.users[n].isAdmin && (userData.users[n].groups || []).indexOf(name) !== -1).sort();
+		if (normal.length) {
+			return response.error(ctx, 409, 'Group "' + name + '" has members who are not administrators (' +
+				normal.join(', ') + '). Remove them from the group first.');
+		}
+	}
+
+	const changes = [];
+	if (b.description !== undefined) {
+		data.groups[name].description = b.description.trim().slice(0, 500);
+		changes.push('description');
+	}
+	if (visibility !== before) {
+		data.groups[name].visibility = visibility;
+		changes.push('visibility ' + before + ' -> ' + visibility);
+	} else if (!data.groups[name].visibility) {
+		data.groups[name].visibility = visibility; // store it explicitly from now on
+	}
 	users.saveGroups(data);
-	audit(ctx, 'updated description of group "' + name + '"');
-	response.ok(ctx, { group: Object.assign({ name: name }, data.groups[name], usage()(name)) });
+	let closed = 0;
+	if (before === 'public' && visibility !== 'public') {
+		closed = closeRequestsOf(ctx, name, 'The group is no longer open for requests');
+		if (closed) changes.push(closed + ' open join request(s) closed');
+	}
+	audit(ctx, 'updated group "' + name + '": ' + (changes.join(', ') || 'no change'));
+	response.ok(ctx, { group: groupInfo(name, data.groups[name], usage()(name)), closedRequests: closed });
 }
 
 function deleteGroup(ctx) {
@@ -286,7 +373,9 @@ function deleteGroup(ctx) {
 
 	delete data.groups[name];
 	users.saveGroups(data);
-	audit(ctx, 'deleted group "' + name + '" (removed from ' + removedFromUsers + ' user(s), ' + removedFromTiddlers + ' tiddler(s))');
+	const droppedRequests = requests.removeWhere(r => r.group === name);
+	audit(ctx, 'deleted group "' + name + '" (removed from ' + removedFromUsers + ' user(s), ' + removedFromTiddlers + ' tiddler(s)' +
+		(droppedRequests ? ', ' + droppedRequests + ' join request(s)' : '') + ')');
 	response.ok(ctx, { deleted: name, removedFromUsers: removedFromUsers, removedFromTiddlers: removedFromTiddlers });
 }
 
@@ -356,7 +445,53 @@ function setTiddlerOwner(ctx) {
 	response.ok(ctx, { updated: updated, notFound: notFound });
 }
 
+// ---------------------------------------------------------------- join requests (step 08b)
+
+function listRequests(ctx) {
+	const onlyPending = request.query(ctx, 'status') === 'pending';
+	const list = requests.load().requests
+		.filter(r => !onlyPending || r.status === 'pending')
+		.sort((a, b) => String(b.created).localeCompare(String(a.created)))
+		.map(requests.publicRequest);
+	response.ok(ctx, list);
+}
+
+function decideRequest(ctx) {
+	const id = request.titleFromUri(ctx, REQUESTS_PREFIX) || '';
+	const b = bodyObject(ctx);
+	if (!b) return;
+	if (b.action !== 'approve' && b.action !== 'reject') return response.error(ctx, 400, 'action must be "approve" or "reject"');
+	const reason = requests.cleanText(b.reason, 'reason');
+	if (reason.error) return response.error(ctx, 400, reason.error);
+
+	const data = requests.load();
+	const r = requests.find(data, id);
+	if (!r) return response.error(ctx, 404, 'No such request');
+	if (r.status !== 'pending') return response.error(ctx, 409, 'This request was already ' + r.status);
+
+	if (b.action === 'approve') {
+		const userData = users.loadUsers();
+		const u = userData.users[r.username];
+		if (!u) return response.error(ctx, 409, 'User "' + r.username + '" no longer exists. Reject the request instead.');
+		if (!users.loadGroups().groups[r.group]) return response.error(ctx, 409, 'Group "' + r.group + '" no longer exists. Reject the request instead.');
+		const problem = adminGroupProblem(!!u.isAdmin, [r.group]);
+		if (problem) return response.error(ctx, 409, problem);
+		u.groups = Array.isArray(u.groups) ? u.groups : [];
+		if (u.groups.indexOf(r.group) === -1) u.groups.push(r.group);
+		u.defaultGroup = fixDefault(u.groups, u.defaultGroup);
+		users.saveUsers(userData);
+	}
+	r.status = b.action === 'approve' ? 'approved' : 'rejected';
+	r.decided = new Date().toISOString();
+	r.decidedBy = ctx.user.username;
+	r.reason = reason.text;
+	requests.save(data);
+	audit(ctx, r.status + ' the request of "' + r.username + '" to join "' + r.group + '"' + (reason.text ? ' (' + reason.text + ')' : ''));
+	response.ok(ctx, { request: requests.publicRequest(r) });
+}
+
 module.exports = {
+	listRequests, decideRequest,
 	usersModeOnly,
 	listUsers, createUser, updateUser, deleteUser,
 	listGroups, createGroup, updateGroup, deleteGroup,

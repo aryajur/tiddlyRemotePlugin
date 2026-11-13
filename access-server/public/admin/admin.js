@@ -3,7 +3,8 @@
  *
  * A plain page (no framework, no build step) that uses the admin API of step 07/07b:
  *   /api/admin/users, /api/admin/groups, /api/admin/tiddlers,
- *   /api/admin/tiddler-groups, /api/admin/tiddler-owner
+ *   /api/admin/tiddler-groups, /api/admin/tiddler-owner,
+ *   /api/admin/group-requests (step 08b: join requests, group visibility)
  * plus /health, /api/setup, /api/login, /api/logout and /api/me.
  *
  * Rules (roadmap step 8.2):
@@ -31,6 +32,7 @@
 		users: [],
 		groups: [],
 		tiddlers: [],
+		requests: [],          // join requests (step 08b), newest first
 		selected: new Set(),   // selected tiddler titles
 		tab: 'users',
 		editingUser: null,     // user being edited (null = adding)
@@ -194,7 +196,7 @@
 	function loggedOut(text, kind) {
 		state.token = null;
 		state.me = null;
-		state.users = []; state.groups = []; state.tiddlers = [];
+		state.users = []; state.groups = []; state.tiddlers = []; state.requests = [];
 		state.selected.clear();
 		storageSet(TOKEN_KEY, null);
 		closeDialogs();
@@ -305,11 +307,13 @@
 				var results = await Promise.all([
 					api('GET', 'api/admin/users'),
 					api('GET', 'api/admin/groups'),
-					api('GET', 'api/admin/tiddlers')
+					api('GET', 'api/admin/tiddlers'),
+					api('GET', 'api/admin/group-requests')
 				]);
 				state.users = results[0];
 				state.groups = results[1];
 				state.tiddlers = results[2];
+				state.requests = results[3];
 				// Forget selected tiddlers that no longer exist
 				var titles = new Set(state.tiddlers.map(function(t) { return t.title; }));
 				state.selected.forEach(function(t) { if (!titles.has(t)) state.selected.delete(t); });
@@ -322,10 +326,21 @@
 		$('count-users').textContent = '(' + state.users.length + ')';
 		$('count-groups').textContent = '(' + state.groups.length + ')';
 		$('count-tiddlers').textContent = '(' + state.tiddlers.length + ')';
+		var open = state.requests.filter(function(r) { return r.status === 'pending'; }).length;
+		$('count-requests').textContent = '(' + open + ')';
+		$('count-requests').classList.toggle('attention', open > 0);
 		renderUsers();
 		renderGroups();
 		renderBulk();
 		renderTiddlers();
+		renderRequests();
+	}
+
+	var VISIBILITY_TEXT = { 'public': 'public', 'private': 'private', 'admin': 'administrators only' };
+
+	function visibilityOf(name) {
+		var g = state.groups.find(function(x) { return x.name === name; });
+		return g ? g.visibility : 'public';
 	}
 
 	function emptyRow(columns, text) {
@@ -340,13 +355,13 @@
 	}
 
 	function selectTab(name) {
-		if (['users', 'groups', 'tiddlers'].indexOf(name) === -1) name = 'users';
+		if (['users', 'groups', 'tiddlers', 'requests'].indexOf(name) === -1) name = 'users';
 		state.tab = name;
 		storageSet(TAB_KEY, name);
 		Array.prototype.forEach.call(document.querySelectorAll('.tab'), function(button) {
 			button.setAttribute('aria-selected', button.getAttribute('data-tab') === name ? 'true' : 'false');
 		});
-		['users', 'groups', 'tiddlers'].forEach(function(t) { $('tab-' + t).hidden = t !== name; });
+		['users', 'groups', 'tiddlers', 'requests'].forEach(function(t) { $('tab-' + t).hidden = t !== name; });
 	}
 
 	// ================================================================ users tab
@@ -385,7 +400,8 @@
 		state.groups.forEach(function(g) {
 			container.appendChild(el('label', { title: g.description || null }, [
 				el('input', { type: 'checkbox', value: g.name, checked: ticked.indexOf(g.name) !== -1, onchange: onChange }),
-				g.name
+				g.name,
+				g.visibility === 'admin' ? el('span', { className: 'muted', text: ' (administrators only)' }) : null
 			]));
 		});
 	}
@@ -483,13 +499,15 @@
 	function renderGroups() {
 		var body = $('groups-body');
 		clear(body);
-		if (!state.groups.length) body.appendChild(emptyRow(6, 'No groups yet. Add one, then give it to users.'));
+		if (!state.groups.length) body.appendChild(emptyRow(8, 'No groups yet. Add one, then give it to users.'));
 		state.groups.forEach(function(g) {
 			body.appendChild(el('tr', null, [
 				el('td', null, [el('span', { className: 'chip', text: g.name })]),
+				el('td', null, [el('span', { className: 'vis vis-' + g.visibility, text: VISIBILITY_TEXT[g.visibility] || g.visibility })]),
 				el('td', { className: g.description ? '' : 'muted' }, [g.description || '—']),
 				el('td', { className: 'num' }, [g.users]),
 				el('td', { className: 'num' }, [g.tiddlers]),
+				el('td', { className: 'num' }, [g.pendingRequests ? el('span', { className: 'badge', text: String(g.pendingRequests) }) : '0']),
 				el('td', null, [formatDate(g.created)]),
 				el('td', { className: 'actions' }, [
 					el('button', { type: 'button', className: 'small', text: 'Edit', onclick: function() { openGroupDialog(g); } }),
@@ -506,6 +524,7 @@
 		$('group-name').readOnly = !!g;
 		$('group-name-hint').hidden = !!g;
 		$('group-description').value = g ? g.description : '';
+		$('group-visibility').value = g ? g.visibility : 'private';
 		$('group-error').textContent = '';
 		$('group-dialog').showModal();
 		(g ? $('group-description') : $('group-name')).focus();
@@ -515,15 +534,20 @@
 		ev.preventDefault();
 		var g = state.editingGroup;
 		var description = $('group-description').value;
+		var visibility = $('group-visibility').value;
+		if (g && g.visibility === 'public' && visibility !== 'public' && g.pendingRequests &&
+			!window.confirm('Group "' + g.name + '" has ' + plural(g.pendingRequests, 'open join request') +
+				'. They will be closed (rejected) because the group is no longer public. Continue?')) return;
 		$('group-error').textContent = '';
 		await busy($('group-save'), async function() {
 			try {
 				var d;
 				if (g) {
-					d = await api('PUT', 'api/admin/groups/' + encodeURIComponent(g.name), { description: description });
-					message('Group "' + d.group.name + '" saved.', 'ok');
+					d = await api('PUT', 'api/admin/groups/' + encodeURIComponent(g.name), { description: description, visibility: visibility });
+					message('Group "' + d.group.name + '" saved.' +
+						(d.closedRequests ? ' ' + plural(d.closedRequests, 'open join request') + ' closed.' : ''), 'ok');
 				} else {
-					d = await api('POST', 'api/admin/groups', { name: $('group-name').value.trim(), description: description });
+					d = await api('POST', 'api/admin/groups', { name: $('group-name').value.trim(), description: description, visibility: visibility });
 					message('Group "' + d.group.name + '" created.', 'ok');
 				}
 				$('group-dialog').close();
@@ -688,6 +712,62 @@
 		});
 	}
 
+	// ================================================================ join requests tab (step 08b)
+
+	var STATUS_TEXT = { pending: 'waiting', approved: 'approved', rejected: 'rejected', cancelled: 'withdrawn by the user' };
+
+	function renderRequests() {
+		var body = $('requests-body');
+		var showAll = $('requests-all').checked;
+		var userNames = new Set(state.users.map(function(u) { return u.username; }));
+		var shown = state.requests.filter(function(r) { return showAll || r.status === 'pending'; });
+		clear(body);
+		if (!shown.length) {
+			body.appendChild(emptyRow(6, showAll ? 'No join requests yet' : 'No open join requests'));
+		}
+		shown.forEach(function(r) {
+			var pending = r.status === 'pending';
+			var status = [el('span', { className: 'status status-' + r.status, text: STATUS_TEXT[r.status] || r.status })];
+			if (!pending && r.decided) {
+				status.push(el('div', { className: 'muted small', text: formatDate(r.decided) + (r.decidedBy && r.status !== 'cancelled' ? ' by ' + r.decidedBy : '') }));
+			}
+			if (r.reason) status.push(el('div', { className: 'muted small', text: 'Reason: ' + r.reason }));
+			var member = (state.users.find(function(u) { return u.username === r.username; }) || { groups: [] }).groups.indexOf(r.group) !== -1;
+			body.appendChild(el('tr', { className: pending ? '' : 'is-disabled' }, [
+				el('td', null, [formatDate(r.created)]),
+				el('td', null, [r.username, userNames.has(r.username) ? null : el('span', { className: 'badge off', text: 'deleted user' })]),
+				el('td', null, [el('span', { className: 'chip', text: r.group }),
+					pending && visibilityOf(r.group) !== 'public' ? el('span', { className: 'muted small', text: ' (no longer public)' }) : null,
+					pending && member ? el('span', { className: 'muted small', text: ' (already a member)' }) : null]),
+				el('td', { className: r.message ? 'title' : 'muted' }, [r.message || '—']),
+				el('td', null, status),
+				el('td', { className: 'actions' }, pending ? [
+					el('button', { type: 'button', className: 'small primary', text: 'Approve', onclick: function(ev) { decide(r, 'approve', ev.currentTarget); } }),
+					el('button', { type: 'button', className: 'small danger', text: 'Reject', onclick: function(ev) { decide(r, 'reject', ev.currentTarget); } })
+				] : [])
+			]));
+		});
+	}
+
+	async function decide(r, action, button) {
+		var reason = '';
+		if (action === 'approve') {
+			if (!window.confirm('Add "' + r.username + '" to group "' + r.group + '"? They can then see and edit its tiddlers.')) return;
+		} else {
+			reason = window.prompt('Reject the request of "' + r.username + '" to join "' + r.group + '".\n\nReason (optional, kept in the history):', '');
+			if (reason === null) return;  // Cancel
+		}
+		await busy(button, async function() {
+			try {
+				await api('PUT', 'api/admin/group-requests/' + encodeURIComponent(r.id), { action: action, reason: reason });
+				message(action === 'approve'
+					? '"' + r.username + '" is now a member of "' + r.group + '".'
+					: 'Request of "' + r.username + '" to join "' + r.group + '" rejected.', 'ok');
+				await reloadAll();
+			} catch (e) { showError(e); }
+		});
+	}
+
 	// ================================================================ wiring
 
 	function wire() {
@@ -715,6 +795,7 @@
 		$('bulk-clear').addEventListener('click', function() { state.selected.clear(); renderTiddlers(); renderBulkState(); });
 		$('bulk-apply').addEventListener('click', applyBulkGroups);
 		$('bulk-owner-apply').addEventListener('click', applyBulkOwner);
+		$('requests-all').addEventListener('change', renderRequests);
 	}
 
 	document.addEventListener('DOMContentLoaded', function() {

@@ -13,18 +13,23 @@
  * Ownership (step 07b, users mode): the user who first stores a tiddler becomes its
  * "owner" (set here, never taken from the request). Group members may read and edit it;
  * only the owner or an administrator may change its groups or delete it.
+ *
+ * Group names in replies (step 08b): a normal user only sees the groups they are in
+ * and public groups (lib/acl.js visibleGroups). The file keeps all groups.
  */
 const request = require('../../../../lib/request');
 const response = require('../../../../lib/response');
 const storage = require('../../../../lib/storage');
 const auth = require('../../../../lib/auth');
 const acl = require('../../../../lib/acl');
+const users = require('../../../../lib/users');
 
 const PREFIX = '/api/tiddlers/';
 const NOT_FOUND = 'Tiddler not found';
 
 // List without the text, so the list stays small. Only tiddlers this user may access.
 function list(ctx) {
+	const defs = users.loadGroups().groups;
 	const items = storage.listAll()
 		.filter(t => acl.canAccess(ctx.user, t))
 		.map(t => ({
@@ -32,7 +37,7 @@ function list(ctx) {
 			modified: t.modified,
 			modifier: t.modifier,
 			tags: t.tags || [],
-			groups: acl.tiddlerGroups(t),
+			groups: acl.visibleGroups(ctx.user, acl.tiddlerGroups(t), defs),
 			owner: t.owner || null
 		}));
 	response.ok(ctx, items);
@@ -47,7 +52,10 @@ function get(ctx) {
 	if (!tiddler || !acl.canAccess(ctx.user, tiddler)) {
 		return response.error(ctx, 404, NOT_FOUND);
 	}
-	response.ok(ctx, Object.assign({}, tiddler, { owner: tiddler.owner || null }));
+	response.ok(ctx, Object.assign({}, tiddler, {
+		owner: tiddler.owner || null,
+		groups: acl.visibleGroups(ctx.user, acl.tiddlerGroups(tiddler), users.loadGroups().groups)
+	}));
 }
 
 function put(ctx) {
@@ -107,7 +115,10 @@ function put(ctx) {
 		const other = user.isAdmin ? ' ("' + result.conflict + '")' : '';
 		return response.error(ctx, 409, 'Another tiddler' + other + ' already uses the file name for this title. Choose a different title.');
 	}
-	response.ok(ctx, { success: true, tiddler: Object.assign({}, tiddler, { owner: tiddler.owner || null }) });
+	response.ok(ctx, { success: true, tiddler: Object.assign({}, tiddler, {
+		owner: tiddler.owner || null,
+		groups: acl.visibleGroups(user, tiddler.groups, users.loadGroups().groups)
+	}) });
 }
 
 function remove(ctx) {

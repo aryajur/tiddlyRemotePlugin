@@ -71,6 +71,7 @@
 				<button type="button" role="tab" class="tab" data-tab="users">Users <span class="count" id="count-users"></span></button>
 				<button type="button" role="tab" class="tab" data-tab="groups">Groups <span class="count" id="count-groups"></span></button>
 				<button type="button" role="tab" class="tab" data-tab="tiddlers">Tiddlers <span class="count" id="count-tiddlers"></span></button>
+				<button type="button" role="tab" class="tab" data-tab="requests">Join requests <span class="count" id="count-requests"></span></button>
 				<span class="spacer"></span>
 				<button type="button" id="reload-button">Reload from server</button>
 			</nav>
@@ -99,8 +100,8 @@
 				<div class="table-wrap">
 					<table>
 						<thead><tr>
-							<th>Name</th><th>Description</th><th class="num">Users</th><th class="num">Tiddlers</th>
-							<th>Created</th><th class="actions">Actions</th>
+							<th>Name</th><th>Visibility</th><th>Description</th><th class="num">Users</th><th class="num">Tiddlers</th>
+							<th class="num">Open requests</th><th>Created</th><th class="actions">Actions</th>
 						</tr></thead>
 						<tbody id="groups-body"></tbody>
 					</table>
@@ -147,6 +148,22 @@
 					</table>
 				</div>
 			</div>
+
+			<!-- Join requests (step 08b) -->
+			<div id="tab-requests" class="tab-panel" role="tabpanel" hidden>
+				<div class="toolbar">
+					<label class="inline"><input id="requests-all" type="checkbox"> Show handled requests too</label>
+					<span class="hint">Users ask to join public groups from the wiki. Approving adds the group to the user at once.</span>
+				</div>
+				<div class="table-wrap">
+					<table>
+						<thead><tr>
+							<th>Asked</th><th>User</th><th>Group</th><th>Message</th><th>Status</th><th class="actions">Actions</th>
+						</tr></thead>
+						<tbody id="requests-body"></tbody>
+					</table>
+				</div>
+			</div>
 		</section>
 	</main>
 
@@ -182,6 +199,12 @@
 			<h2 id="group-dialog-title">Add group</h2>
 			<label>Name <input id="group-name" required minlength="2" maxlength="32"></label>
 			<p class="hint" id="group-name-hint">2-32 characters: letters, digits, "_", "." or "-" (stored in lower case).</p>
+			<label>Visibility
+				<select id="group-visibility">
+					<option value="public">Public - every user sees it in the wiki and can ask to join</option>
+					<option value="private">Private - only members see it; only an administrator adds people</option>
+					<option value="admin">Administrators only - only administrators see it and can be members</option>
+				</select></label>
 			<label>Description <textarea id="group-description" maxlength="500" rows="3"></textarea></label>
 			<p id="group-error" class="form-error" role="alert"></p>
 			<div class="dialog-buttons">

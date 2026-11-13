@@ -18,7 +18,8 @@
  *   DATA_DIR=../tmp/access-users node tools/users_cli.js admin alice on      (or off)
  *
  * The last active administrator cannot be disabled, deleted or demoted.
- * Groups named in --groups / groups are created in groups.json if missing.
+ * Groups named in --groups / groups are created in groups.json if missing (as private groups).
+ * Administrators-only groups (step 08b) can only be given to administrators.
  * Note: a password typed on the command line can end up in the shell history.
  */
 const crypto = require('../lib/crypto');
@@ -47,7 +48,7 @@ function ensureGroups(list) {
 	let changed = false;
 	list.forEach(g => {
 		if (!data.groups[g]) {
-			data.groups[g] = { description: '', created: new Date().toISOString() };
+			data.groups[g] = { description: '', visibility: 'private', created: new Date().toISOString() };
 			changed = true;
 			console.log('Created group "' + g + '"');
 		}
@@ -70,6 +71,15 @@ function setGroups(record, args) {
 	}
 }
 
+// Stop if a non-administrator would be in an administrators-only group
+function checkAdminGroups(name, record) {
+	const bad = users.adminOnlyGroups(record.groups || []);
+	if (!record.isAdmin && bad.length) {
+		fail('only administrators can be members of ' + bad.join(', ') + ' (administrators-only). ' +
+			'Remove "' + name + '" from ' + (bad.length > 1 ? 'them' : 'it') + ' first, or make the user an administrator.');
+	}
+}
+
 function main() {
 	const args = process.argv.slice(2);
 	const command = args[0];
@@ -89,7 +99,8 @@ function main() {
 			console.log(n.padEnd(20) + (u.isAdmin ? 'ADMIN ' : '      ') + (u.disabled ? 'DISABLED ' : '         ') +
 				'groups: ' + (u.groups || []).join(',') + (u.defaultGroup ? '  (default ' + u.defaultGroup + ')' : ''));
 		});
-		console.log('Groups: ' + Object.keys(users.loadGroups().groups).sort().join(', '));
+		const defs = users.loadGroups().groups;
+		console.log('Groups: ' + Object.keys(defs).sort().map(g => g + ' (' + users.groupVisibility(defs[g]) + ')').join(', '));
 		return;
 	}
 	case 'add': {
@@ -105,6 +116,7 @@ function main() {
 			created: new Date().toISOString()
 		};
 		setGroups(user, ['add', name, '', ...args.slice(3)]);
+		checkAdminGroups(name, user);
 		data.users[name] = user;
 		users.saveUsers(data);
 		console.log('Added user "' + name + '"' + (user.isAdmin ? ' (administrator)' : '') +
@@ -123,6 +135,7 @@ function main() {
 	case 'groups': {
 		if (!record) fail('no such user "' + name + '"');
 		setGroups(record, args);
+		checkAdminGroups(name, record);
 		users.saveUsers(data);
 		console.log('Groups of "' + name + '": ' + (record.groups.join(',') || '(none)') +
 			(record.defaultGroup ? ' (default ' + record.defaultGroup + ')' : ''));
@@ -147,6 +160,7 @@ function main() {
 			fail('"' + name + '" is the last active administrator. Make another user administrator first.');
 		}
 		record.isAdmin = on;
+		checkAdminGroups(name, record);
 		users.saveUsers(data);
 		console.log('User "' + name + '" is ' + (on ? 'now an administrator' : 'no longer an administrator'));
 		return;

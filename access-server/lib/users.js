@@ -3,7 +3,13 @@
  *
  *   users.json   { "version": 1, "users":  { "<username>": { passwordHash, groups, defaultGroup,
  *                                                            isAdmin, disabled, created } } }
- *   groups.json  { "version": 1, "groups": { "<name>": { description, created } } }
+ *   groups.json  { "version": 1, "groups": { "<name>": { description, visibility, created } } }
+ *
+ * Group visibility (step 08b):
+ *   public  - every logged-in user sees the group and may ask to join it (an admin approves)
+ *   private - only its members (and administrators) see it; only an admin adds people
+ *   admin   - administrators only: only they see it, and only they can be members
+ * A group without "visibility" (created before step 08b) counts as public.
  *
  * The files are read on EVERY call (no caching), so a change - by the admin API,
  * the users CLI or by hand - takes effect on the very next request.
@@ -18,6 +24,7 @@ const fileio = require('./fileio');
 const USERNAME_RULE = /^[a-z0-9_.-]{3,32}$/;      // after lower-casing
 const GROUP_NAME_RULE = /^[a-z0-9_.-]{2,32}$/;
 const MIN_PASSWORD = 8;
+const VISIBILITIES = ['public', 'private', 'admin'];
 const MAX_PASSWORD = 1024;
 
 function usersFile() { return path.join(storage.dataDir(), 'users.json'); }
@@ -95,6 +102,21 @@ function checkGroupName(name) {
 		'Group name must be 2-32 characters: letters, digits, "_", "." or "-"';
 }
 
+// Visibility of a group record from groups.json ('public' for groups made before step 08b)
+function groupVisibility(record) {
+	return record && VISIBILITIES.indexOf(record.visibility) !== -1 ? record.visibility : 'public';
+}
+
+function checkVisibility(value) {
+	return VISIBILITIES.indexOf(value) !== -1 ? null : 'visibility must be "public", "private" or "admin"';
+}
+
+// Names in the list that are administrators-only groups ([] if none)
+function adminOnlyGroups(list, groupsData) {
+	const defs = (groupsData || loadGroups()).groups;
+	return (list || []).filter(g => Object.prototype.hasOwnProperty.call(defs, g) && groupVisibility(defs[g]) === 'admin');
+}
+
 // Make sure groups.json exists (empty) so admins can see where groups live
 function ensureGroupsFile() {
 	if (fileio.read(groupsFile()) === null) saveGroups({ version: 1, groups: {} });
@@ -121,5 +143,6 @@ function unknownGroups(list) {
 module.exports = {
 	usersFile, groupsFile, loadUsers, saveUsers, loadGroups, saveGroups, ensureGroupsFile,
 	normalizeName, getUser, userCount, publicUser, checkUsername, checkPassword, checkGroupName,
-	activeAdminCount, wouldRemoveLastAdmin, unknownGroups
+	activeAdminCount, wouldRemoveLastAdmin, unknownGroups,
+	VISIBILITIES, groupVisibility, checkVisibility, adminOnlyGroups
 };

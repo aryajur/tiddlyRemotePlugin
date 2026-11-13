@@ -107,4 +107,24 @@ function sameGroups(a, b) {
 	return x.length === y.length && x.every((g, i) => g === y[i]);
 }
 
-module.exports = { canAccess, cleanGroups, groupsForNew, tiddlerGroups, isOwner, deleteProblem, groupsForChange, sameGroups };
+// ---- Which group NAMES a user may see (step 08b) ---------------------------
+// Administrators see every group. Other users see a group's name only if they are
+// a member or the group is public - so a tiddler in [hr, board] shows only [hr] to an
+// hr member when "board" is private or administrators-only. This only changes what
+// is SHOWN: the tiddler keeps all its groups (and access is decided by canAccess).
+//   groupDefs: loadGroups().groups, read once per request by the caller
+function canSeeGroup(user, group, groupDefs) {
+	if (!user) return false;
+	if (user.isAdmin || isMember(user, group)) return true;
+	const def = Object.prototype.hasOwnProperty.call(groupDefs || {}, group) ? groupDefs[group] : null;
+	return !!def && users.groupVisibility(def) === 'public';
+}
+
+function visibleGroups(user, groups, groupDefs) {
+	return (groups || []).filter(g => canSeeGroup(user, g, groupDefs));
+}
+
+module.exports = {
+	canAccess, cleanGroups, groupsForNew, tiddlerGroups, isOwner, deleteProblem, groupsForChange, sameGroups,
+	canSeeGroup, visibleGroups
+};

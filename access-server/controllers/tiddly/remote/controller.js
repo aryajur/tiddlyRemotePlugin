@@ -16,6 +16,7 @@ const health = require('./handlers/health');
 const session = require('./handlers/session');
 const admin = require('./handlers/admin');
 const account = require('./handlers/account');
+const groups = require('./handlers/groups');
 const tiddlers = require('./handlers/tiddlers');
 const search = require('./handlers/search');
 
@@ -35,6 +36,11 @@ module.exports = [
 	{ uri: /^\/api\/me\/access$/,         handler: auth.required(request.dispatch({ GET: account.access })) },
 	{ uri: /^\/api\/me\/tiddler-groups$/, handler: auth.required(request.dispatch({ PUT: account.setMyTiddlerGroups })) },
 
+	// Company groups and join requests (step 08b): see public groups, ask to join, withdraw
+	{ uri: /^\/api\/me\/groups$/,              handler: auth.required(admin.usersModeOnly(request.dispatch({ GET: groups.list }))) },
+	{ uri: /^\/api\/me\/group-requests$/,      handler: auth.required(admin.usersModeOnly(request.dispatch({ POST: groups.create }))) },
+	{ uri: /^\/api\/me\/group-requests\/[^/]+$/, handler: auth.required(admin.usersModeOnly(request.dispatch({ DELETE: groups.cancel }))) },
+
 	// Admin API (step 07)
 	{ uri: /^\/api\/admin\/users$/,         handler: adminRoute({ GET: admin.listUsers, POST: admin.createUser }) },
 	{ uri: /^\/api\/admin\/users\/[^/]+$/,  handler: adminRoute({ PUT: admin.updateUser, DELETE: admin.deleteUser }) },
@@ -43,6 +49,8 @@ module.exports = [
 	{ uri: /^\/api\/admin\/tiddlers$/,      handler: adminRoute({ GET: admin.listTiddlers }) },
 	{ uri: /^\/api\/admin\/tiddler-groups$/, handler: adminRoute({ PUT: admin.setTiddlerGroups }) },
 	{ uri: /^\/api\/admin\/tiddler-owner$/,  handler: adminRoute({ PUT: admin.setTiddlerOwner }) },
+	{ uri: /^\/api\/admin\/group-requests$/,        handler: adminRoute({ GET: admin.listRequests }) },
+	{ uri: /^\/api\/admin\/group-requests\/[^/]+$/, handler: adminRoute({ PUT: admin.decideRequest }) },
 
 	// Tiddlers
 	{ uri: /^\/api\/search$/,      handler: auth.required(request.dispatch({ GET: search.handle })) },

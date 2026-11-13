@@ -110,7 +110,9 @@ function start() {
 		console.log('  GET    /api/me                - Who am I');
 		console.log('  GET    /api/me/access         - My groups, tiddlers I own, tiddlers I can access');
 		console.log('  PUT    /api/me/tiddler-groups - Change the groups of a tiddler I own');
-		console.log('  *      /api/admin/...         - Users, groups, tiddler groups (administrators, users mode)');
+		console.log('  GET    /api/me/groups         - Company groups I can see / ask to join (users mode)');
+		console.log('  POST   /api/me/group-requests - Ask to join a public group (an administrator approves)');
+		console.log('  *      /api/admin/...         - Users, groups, join requests, tiddler groups (administrators, users mode)');
 		console.log('  GET    /api/tiddlers          - List all tiddlers');
 		console.log('  GET    /api/tiddlers/:title   - Get a specific tiddler');
 		console.log('  PUT    /api/tiddlers/:title   - Create/update a tiddler');

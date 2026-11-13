@@ -1,7 +1,7 @@
 /***
 |Name|zzz_RemoteStoragePlugin|
 |Description|Store tiddlers on a remote server instead of in the HTML file (loads after other plugins)|
-|Version|1.12.0|
+|Version|1.13.0|
 |Author|Assistant|
 |~CoreVersion|2.6.6|
 |Type|plugin|
@@ -9,7 +9,7 @@
 !!!!!Code
 ***/
 //{{{
-version.extensions.RemoteStoragePlugin = { major: 1, minor: 12, revision: 0, date: new Date(2026, 10, 10) };
+version.extensions.RemoteStoragePlugin = { major: 1, minor: 13, revision: 0, date: new Date(2026, 10, 12) };
 
 (function($) {
 
@@ -31,6 +31,7 @@ config.extensions.RemoteStorage = {
 	isAdmin: false, // Logged-in user is an administrator
 	defaultGroup: '', // Logged-in user's default group (pre-selected in the group picker)
 	myAccess: null, // Last answer of GET /api/me/access (shown in the settings panel)
+	companyGroups: null, // Last answer of GET /api/me/groups: groups I can see / ask to join (step 08c)
 	notified: {}, // Messages already shown once (avoid repeating the same warning)
 	savingTiddler: false // true while TiddlyWiki's saveTiddler runs (see store.saveTiddler override)
 };
@@ -91,6 +92,7 @@ config.extensions.RemoteStorage.clearSession = function() {
 	this.isAdmin = false;
 	this.defaultGroup = '';
 	this.myAccess = null;
+	this.companyGroups = null;
 	if(window.localStorage) {
 		localStorage.removeItem('RemoteStorage.authToken');
 		localStorage.removeItem('RemoteStorage.username');
@@ -144,6 +146,7 @@ config.extensions.RemoteStorage.login = function(username, password, callback) {
 			rs.notified = {};
 			rs.cache = {};
 			rs.myAccess = null;
+			rs.companyGroups = null;
 			rs.saveSession();
 			callback(true);
 			rs.syncRemoteList();
@@ -349,6 +352,83 @@ config.extensions.RemoteStorage.loadMyAccess = function(callback) {
 		error: function(xhr) {
 			rs.checkUnauthorized(xhr, url);
 			callback(false, xhr.status === 404 ? 'This server does not support "My access" yet' : rs.errorText(xhr));
+		}
+	});
+};
+
+// ---- Company groups and join requests (step 08c, access-server 0.8.5+) ----
+// Every logged-in user sees the PUBLIC groups and can ask to join them; an administrator
+// approves or rejects in the admin panel (<server>/admin/).
+
+// GET /api/me/groups -> this.companyGroups. callback(ok, message)
+// If an administrator approved a request meanwhile, the user's groups changed: then the
+// user details are refreshed and the remote list is synced, so the new group's tiddlers appear.
+config.extensions.RemoteStorage.loadCompanyGroups = function(callback) {
+	var rs = this;
+	var url = rs.serverUrl + '/api/me/groups';
+	$.ajax({
+		url: url,
+		type: 'GET',
+		headers: rs.getAuthHeaders(rs.apiKey),
+		success: function(data) {
+			var info = rs.unwrap(data) || {};
+			if(!info.groups) info.groups = [];
+			rs.companyGroups = info;
+			if(info.myGroups) {
+				var added = [];
+				for(var i = 0; i < info.myGroups.length; i++) {
+					if(rs.userGroups.indexOf(info.myGroups[i]) === -1) added.push(info.myGroups[i]);
+				}
+				var changed = added.length || info.myGroups.length !== rs.userGroups.length;
+				if(changed) {
+					rs.userGroups = info.myGroups.slice();
+					rs.myAccess = null; // out of date now
+					if(added.length) displayMessage('You are now a member of: ' + added.join(', '));
+					rs.refreshMe(function() { rs.syncRemoteList(); });
+				}
+			}
+			callback(true);
+		},
+		error: function(xhr) {
+			rs.checkUnauthorized(xhr, url);
+			callback(false, xhr.status === 404 ? 'This server does not support company groups yet' : rs.errorText(xhr));
+		}
+	});
+};
+
+// POST /api/me/group-requests: ask to join a public group. callback(ok, requestOrMessage)
+config.extensions.RemoteStorage.requestGroup = function(group, message, callback) {
+	var rs = this;
+	var url = rs.serverUrl + '/api/me/group-requests';
+	$.ajax({
+		url: url,
+		type: 'POST',
+		contentType: 'application/json',
+		headers: rs.getAuthHeaders(rs.apiKey),
+		data: JSON.stringify({ group: group, message: message || '' }),
+		success: function(data) {
+			var result = rs.unwrap(data) || {};
+			callback(true, result.request);
+		},
+		error: function(xhr) {
+			rs.checkUnauthorized(xhr, url);
+			callback(false, rs.errorText(xhr));
+		}
+	});
+};
+
+// DELETE /api/me/group-requests/<id>: withdraw my waiting request. callback(ok, message)
+config.extensions.RemoteStorage.cancelGroupRequest = function(id, callback) {
+	var rs = this;
+	var url = rs.serverUrl + '/api/me/group-requests/' + encodeURIComponent(id);
+	$.ajax({
+		url: url,
+		type: 'DELETE',
+		headers: rs.getAuthHeaders(rs.apiKey),
+		success: function() { callback(true); },
+		error: function(xhr) {
+			rs.checkUnauthorized(xhr, url);
+			callback(false, rs.errorText(xhr));
 		}
 	});
 };
@@ -1442,6 +1522,9 @@ config.shadowTiddlers.StyleSheetRemoteStorage =
 ".remoteGroupDialog .button { margin: 0.8em 1em 0 0; }\n" +
 ".remoteStorageMyAccess .remoteGroupsLabel { color: #555; }\n" +
 ".remoteStorageMyAccess .remoteListHeading { margin-top: 0.6em; font-weight: bold; }\n" +
+".remoteStorageCompanyGroups .remoteGroupName { font-weight: bold; }\n" +
+".remoteStorageCompanyGroups .remoteGroupsLabel { color: #555; }\n" +
+".remoteStorageCompanyGroups .remoteGroupPending { color: #0a84ff; }\n" +
 "/*}}}*/";
 
 store.addNotification("StyleSheetRemoteStorage", refreshStyles);
@@ -1686,6 +1769,70 @@ config.macros.remoteStorage = {
 					createTiddlyElement(row, 'span', null, 'remoteGroupsLabel',
 						' [' + (entry.groups.length ? entry.groups.join(', ') : 'administrators only') + ']' +
 						' - owner: ' + (entry.owner || '(none)'));
+				}
+			}
+
+			// Company groups (step 08c): public groups I can ask to join, my requests
+			var cg = createTiddlyElement(wrapper, 'div', null, 'remoteStorageCompanyGroups');
+			createTiddlyElement(cg, 'h4', null, null, 'Company groups');
+			if(rs.isAdmin) {
+				createTiddlyElement(cg, 'div', null, null, 'Administrators can access every group. ' +
+					'Groups and join requests are managed in the admin panel: ' + rs.serverUrl + '/admin/');
+			} else {
+				createTiddlyButton(cg, rs.companyGroups ? 'Refresh groups' : 'Show company groups',
+					'See the groups you can ask to join', function() {
+					rs.loadCompanyGroups(function(ok, message) {
+						if(ok) rerender();
+						else displayMessage('Company groups: ' + message);
+					});
+					return false;
+				});
+				var cgi = rs.companyGroups;
+				if(cgi) {
+					if(!cgi.groups.length) {
+						createTiddlyElement(cg, 'div', null, null, 'No groups are open for requests at the moment.');
+					}
+					var groupList = createTiddlyElement(cg, 'ul');
+					for(var gi = 0; gi < cgi.groups.length; gi++) {
+						(function(g) {
+							var li = createTiddlyElement(groupList, 'li');
+							createTiddlyElement(li, 'span', null, 'remoteGroupName', g.name);
+							if(g.description) createTiddlyElement(li, 'span', null, 'remoteGroupsLabel', ' - ' + g.description);
+							if(g.member) {
+								createTiddlyElement(li, 'span', null, 'remoteGroupsLabel',
+									g.visibility === 'private' ? ' (member - private group)' : ' (member)');
+							} else if(g.pending) {
+								createTiddlyElement(li, 'span', null, 'remoteGroupPending', ' - request sent, waiting for an administrator ');
+								createTiddlyButton(li, 'withdraw request', 'Withdraw your request to join this group', function() {
+									if(!confirm("Withdraw your request to join '" + g.name + "'?")) return false;
+									rs.cancelGroupRequest(g.pending.id, function(ok, message) {
+										if(!ok) {
+											displayMessage('Could not withdraw the request: ' + message);
+											return;
+										}
+										displayMessage("Request to join '" + g.name + "' withdrawn");
+										rs.loadCompanyGroups(function() { rerender(); });
+									});
+									return false;
+								});
+							} else if(g.canRequest) {
+								createTiddlyElement(li, 'span', null, null, ' ');
+								createTiddlyButton(li, 'request to join', 'Ask an administrator to add you to this group', function() {
+									var note = prompt("Ask to join '" + g.name + "'.\n\nMessage for the administrators (optional):", '');
+									if(note === null) return false; // Cancel
+									rs.requestGroup(g.name, note, function(ok, result) {
+										if(!ok) {
+											displayMessage('Request not sent: ' + result);
+											return;
+										}
+										displayMessage("Request to join '" + g.name + "' sent. An administrator will decide.");
+										rs.loadCompanyGroups(function() { rerender(); });
+									});
+									return false;
+								});
+							}
+						})(cgi.groups[gi]);
+					}
 				}
 			}
 		}
