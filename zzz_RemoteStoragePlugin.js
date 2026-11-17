@@ -1,7 +1,7 @@
 /***
 |Name|zzz_RemoteStoragePlugin|
 |Description|Store tiddlers on a remote server instead of in the HTML file (loads after other plugins)|
-|Version|1.13.0|
+|Version|1.14.0|
 |Author|Assistant|
 |~CoreVersion|2.6.6|
 |Type|plugin|
@@ -9,7 +9,7 @@
 !!!!!Code
 ***/
 //{{{
-version.extensions.RemoteStoragePlugin = { major: 1, minor: 13, revision: 0, date: new Date(2026, 10, 12) };
+version.extensions.RemoteStoragePlugin = { major: 1, minor: 14, revision: 0, date: new Date(2026, 10, 17) };
 
 (function($) {
 
@@ -32,6 +32,7 @@ config.extensions.RemoteStorage = {
 	defaultGroup: '', // Logged-in user's default group (pre-selected in the group picker)
 	myAccess: null, // Last answer of GET /api/me/access (shown in the settings panel)
 	companyGroups: null, // Last answer of GET /api/me/groups: groups I can see / ask to join (step 08c)
+	serverInfo: null, // {url, authMode} learned from GET /health: does the server have user logins? (step 08d)
 	notified: {}, // Messages already shown once (avoid repeating the same warning)
 	savingTiddler: false // true while TiddlyWiki's saveTiddler runs (see store.saveTiddler override)
 };
@@ -115,9 +116,10 @@ config.extensions.RemoteStorage.checkUnauthorized = function(xhr, url) {
 	if(url && this.serverUrl && url.indexOf(this.serverUrl) !== 0) return false;
 	if(this.authToken) {
 		this.clearSession();
-		this.notifyOnce('auth', "Your login has expired or was ended. Please log in again: backstage -> remote storage");
+		this.notifyOnce('auth', "Your login has expired or was ended. Please log in again: My account (main menu) or backstage -> remote storage");
+		this.refreshViews();
 	} else {
-		this.notifyOnce('auth', "The remote server needs a login (or a correct API key): backstage -> remote storage");
+		this.notifyOnce('auth', "The remote server needs a login (or a correct API key): My account (main menu) or backstage -> remote storage");
 	}
 	return true;
 };
@@ -1549,13 +1551,331 @@ story.refreshTiddler = function(title, template, force, customFields, defaultTex
 };
 
 //--
-//-- Configuration macro
+//-- Views: the settings panel and the Account / My access / Company groups sections (step 08d)
+//--
+//-- Each section is also a macro that can be placed in any tiddler:
+//--     <<remoteLogin>>  <<remoteMyAccess>>  <<remoteCompanyGroups>>
+//-- The backstage panel <<remoteStorage>> draws the same three sections, so it looks as before.
+//-- Every drawn section is a "view": a div with the class remoteStorageView. After a login,
+//-- logout or other change, refreshViews() redraws every view on the page in its place.
+//--
+
+// Macro name -> CSS class of its view (the classes the sections had before step 08d)
+config.extensions.RemoteStorage.VIEWS = {
+	remoteStorage: 'remoteStorageConfig',
+	remoteLogin: 'remoteStorageAccount',
+	remoteMyAccess: 'remoteStorageMyAccess',
+	remoteCompanyGroups: 'remoteStorageCompanyGroups'
+};
+
+// Draw view "name" into place. opts.backstage = drawn inside the backstage panel
+// (behaves exactly as before step 08d). Returns the view's div.
+config.extensions.RemoteStorage.drawView = function(place, name, opts) {
+	var view = createTiddlyElement(place, 'div', null, 'remoteStorageView ' + this.VIEWS[name]);
+	view.remoteViewName = name;
+	view.remoteViewOpts = opts || {};
+	config.macros[name].draw(view, view.remoteViewOpts);
+	return view;
+};
+
+// Redraw one view in the same place (the new one goes where the old one was)
+config.extensions.RemoteStorage.redrawView = function(view) {
+	var parent = view.parentNode;
+	if(!parent) return;
+	var holder = document.createElement('div');
+	var fresh = this.drawView(holder, view.remoteViewName, view.remoteViewOpts);
+	parent.insertBefore(fresh, view);
+	jQuery(view).remove();
+};
+
+// Redraw every view on the page. A view inside another view (the sections inside the
+// backstage panel) is redrawn together with the outer one.
+config.extensions.RemoteStorage.refreshViews = function() {
+	if(!document.getElementsByClassName) return;
+	var found = document.getElementsByClassName('remoteStorageView');
+	var views = [], i;
+	for(i = 0; i < found.length; i++) views.push(found[i]);
+	for(i = 0; i < views.length; i++) {
+		var inside = false;
+		for(var p = views[i].parentNode; p; p = p.parentNode) {
+			if(p.remoteViewName) { inside = true; break; }
+		}
+		if(!inside) this.redrawView(views[i]);
+	}
+};
+
+// How the configured server logs users in, as far as known without asking:
+// 'none' (no Server URL), 'users', 'apikey' or 'unknown' (not asked yet / no answer)
+config.extensions.RemoteStorage.knownServerMode = function() {
+	if(!this.serverUrl) return 'none';
+	var info = this.serverInfo;
+	return (info && info.url === this.serverUrl) ? info.authMode : 'unknown';
+};
+
+// Ask GET /health once per Server URL whether the server has user logins. Only an
+// API-key server changes what the views show (no login form, no hints), so only then
+// are the views redrawn. An unreachable server keeps 'unknown' (views show the login form).
+config.extensions.RemoteStorage.checkServerMode = function() {
+	var rs = this;
+	if(!rs.serverUrl || (rs.serverInfo && rs.serverInfo.url === rs.serverUrl)) return;
+	var url = rs.serverUrl;
+	rs.serverInfo = { url: url, authMode: 'unknown' };
+	$.ajax({
+		url: url + '/health',
+		type: 'GET',
+		success: function(data) {
+			data = rs.unwrap(data);
+			if(!data || data.status !== 'ok' || !rs.serverInfo || rs.serverInfo.url !== url) return;
+			// access-server tells its mode; older servers (no authMode) only know API keys
+			rs.serverInfo.authMode = data.authMode === 'users' ? 'users' : 'apikey';
+			if(rs.serverInfo.authMode === 'apikey') rs.refreshViews();
+		}
+	});
+};
+
+// Shared handler of the three section macros: draw, then learn the server's login mode
+// (only needed while logged out, to hide the login form on API-key servers)
+config.extensions.RemoteStorage.sectionMacroHandler = function(place, macroName) {
+	this.drawView(place, macroName, {});
+	if(!this.authToken) this.checkServerMode();
+};
+
+//-- <<remoteLogin>>: log in / log out
+config.macros.remoteLogin = {
+	handler: function(place, macroName) {
+		config.extensions.RemoteStorage.sectionMacroHandler(place, 'remoteLogin');
+	},
+	draw: function(view, opts) {
+		var rs = config.extensions.RemoteStorage;
+		createTiddlyElement(view, 'h4', null, null, 'Account');
+		if(rs.authToken) {
+			var who = 'Logged in as ' + (rs.username || '(unknown)');
+			if(rs.userGroups && rs.userGroups.length) who += ' - groups: ' + rs.userGroups.join(', ');
+			if(rs.isAdmin) who += ' - administrator';
+			createTiddlyElement(view, 'div', null, null, who);
+			createTiddlyButton(view, 'Log out', 'Log out and remove remote tiddlers from this browser', function() {
+				if(rs.logout()) rs.refreshViews();
+				return false;
+			});
+			return;
+		}
+		if(opts.backstage) {
+			createTiddlyElement(view, 'div', null, null,
+				'Only for servers with user accounts. Servers that use an API key need no login.');
+		} else {
+			var mode = rs.knownServerMode();
+			if(mode === 'none') {
+				createTiddlyElement(view, 'div', null, null,
+					'Remote storage is not set up in this wiki yet: backstage -> remote storage -> Server URL.');
+				return;
+			}
+			if(mode === 'apikey') {
+				createTiddlyElement(view, 'div', null, null, "This wiki's server uses an API key: no login is needed.");
+				return;
+			}
+			createTiddlyElement(view, 'div', null, null, 'Log in to see the remote tiddlers of your groups.');
+		}
+		createTiddlyElement(view, 'label', null, null, 'Username: ');
+		var userInput = createTiddlyElement(view, 'input', null, null);
+		userInput.type = 'text';
+		userInput.style.width = '150px';
+		createTiddlyElement(view, 'label', null, null, ' Password: ');
+		var passInput = createTiddlyElement(view, 'input', null, null);
+		passInput.type = 'password';
+		passInput.style.width = '150px';
+		createTiddlyElement(view, 'br');
+		var doLogin = function() {
+			displayMessage('Logging in...');
+			rs.login(userInput.value, passInput.value, function(ok, message) {
+				passInput.value = '';
+				if(ok) {
+					displayMessage('Logged in as ' + rs.username);
+					rs.refreshViews();
+				} else {
+					displayMessage('Login failed: ' + message);
+				}
+			});
+			return false;
+		};
+		createTiddlyButton(view, 'Log in', 'Log in to the remote server', doLogin);
+		// Enter in the password box logs in
+		passInput.onkeydown = function(e) {
+			e = e || window.event;
+			if(e.keyCode === 13) return doLogin();
+		};
+	}
+};
+
+// Logged out: the backstage shows nothing (as before); a macro in a tiddler shows a hint,
+// except when there is no server or it uses an API key (the login view explains that)
+config.extensions.RemoteStorage.loggedOutHint = function(view, opts, heading, hint) {
+	if(opts.backstage) return;
+	var mode = this.knownServerMode();
+	if(mode === 'none' || mode === 'apikey') return;
+	createTiddlyElement(view, 'h4', null, null, heading);
+	createTiddlyElement(view, 'div', null, null, hint);
+};
+
+//-- <<remoteMyAccess>>: my groups, tiddlers I own (with "change groups"), tiddlers I can open
+config.macros.remoteMyAccess = {
+	handler: function(place, macroName) {
+		config.extensions.RemoteStorage.sectionMacroHandler(place, 'remoteMyAccess');
+	},
+	draw: function(mine, opts) {
+		var rs = config.extensions.RemoteStorage;
+		if(!rs.authToken) {
+			rs.loggedOutHint(mine, opts, 'My access', 'Log in to see your groups and the tiddlers you can access.');
+			return;
+		}
+		createTiddlyElement(mine, 'h4', null, null, 'My access');
+		createTiddlyButton(mine, rs.myAccess ? 'Refresh' : 'Show my access', 'Ask the server what I can access', function() {
+			rs.loadMyAccess(function(ok, message) {
+				if(ok) rs.refreshViews();
+				else displayMessage('My access: ' + message);
+			});
+			return false;
+		});
+		var a = rs.myAccess;
+		if(!a) return;
+		createTiddlyElement(mine, 'div', null, null, 'My groups: ' +
+			(a.groups.length ? a.groups.join(', ') : '(none)') +
+			(a.defaultGroup ? ' - default: ' + a.defaultGroup : '') +
+			(a.isAdmin ? ' - administrator (can access everything)' : ''));
+
+		createTiddlyElement(mine, 'div', null, 'remoteListHeading', 'Tiddlers I own (' + a.owned.length + '):');
+		var ownedList = createTiddlyElement(mine, 'ul');
+		for(var o = 0; o < a.owned.length; o++) {
+			(function(item) {
+				var li = createTiddlyElement(ownedList, 'li');
+				createTiddlyLink(li, item.title, true);
+				createTiddlyElement(li, 'span', null, 'remoteGroupsLabel',
+					' [' + (item.groups.length ? item.groups.join(', ') : 'administrators only') + '] ');
+				createTiddlyButton(li, 'change groups', 'Choose which of your groups can see it', function() {
+					rs.groupOptions(function(options) {
+						rs.chooseGroups(item.title, options, item.groups, rs.isAdmin, function(groups) {
+							if(!groups) return;
+							rs.setTiddlerGroups(item.title, groups, function(ok, result) {
+								if(!ok) {
+									displayMessage('Could not change groups: ' + result);
+									return;
+								}
+								displayMessage("Groups of '" + item.title + "': " +
+									(result.length ? result.join(', ') : 'administrators only'));
+								rs.loadMyAccess(function() { rs.refreshViews(); });
+							});
+						});
+					});
+					return false;
+				});
+			})(a.owned[o]);
+		}
+
+		createTiddlyElement(mine, 'div', null, 'remoteListHeading', 'Tiddlers I can access (' + a.accessible.length + '):');
+		var accessList = createTiddlyElement(mine, 'ul');
+		for(var c = 0; c < a.accessible.length; c++) {
+			var entry = a.accessible[c];
+			var row = createTiddlyElement(accessList, 'li');
+			createTiddlyLink(row, entry.title, true);
+			createTiddlyElement(row, 'span', null, 'remoteGroupsLabel',
+				' [' + (entry.groups.length ? entry.groups.join(', ') : 'administrators only') + ']' +
+				' - owner: ' + (entry.owner || '(none)'));
+		}
+	}
+};
+
+//-- <<remoteCompanyGroups>>: public groups I can ask to join, my waiting requests (step 08c)
+config.macros.remoteCompanyGroups = {
+	handler: function(place, macroName) {
+		config.extensions.RemoteStorage.sectionMacroHandler(place, 'remoteCompanyGroups');
+	},
+	draw: function(cg, opts) {
+		var rs = config.extensions.RemoteStorage;
+		if(!rs.authToken) {
+			rs.loggedOutHint(cg, opts, 'Company groups', 'Log in to see the company groups you can ask to join.');
+			return;
+		}
+		createTiddlyElement(cg, 'h4', null, null, 'Company groups');
+		if(rs.isAdmin) {
+			createTiddlyElement(cg, 'div', null, null, 'Administrators can access every group. ' +
+				'Groups and join requests are managed in the admin panel: ' + rs.serverUrl + '/admin/');
+			return;
+		}
+		createTiddlyButton(cg, rs.companyGroups ? 'Refresh groups' : 'Show company groups',
+			'See the groups you can ask to join', function() {
+			rs.loadCompanyGroups(function(ok, message) {
+				if(ok) rs.refreshViews();
+				else displayMessage('Company groups: ' + message);
+			});
+			return false;
+		});
+		var cgi = rs.companyGroups;
+		if(!cgi) return;
+		if(!cgi.groups.length) {
+			createTiddlyElement(cg, 'div', null, null, 'No groups are open for requests at the moment.');
+		}
+		var groupList = createTiddlyElement(cg, 'ul');
+		for(var gi = 0; gi < cgi.groups.length; gi++) {
+			(function(g) {
+				var li = createTiddlyElement(groupList, 'li');
+				createTiddlyElement(li, 'span', null, 'remoteGroupName', g.name);
+				if(g.description) createTiddlyElement(li, 'span', null, 'remoteGroupsLabel', ' - ' + g.description);
+				if(g.member) {
+					createTiddlyElement(li, 'span', null, 'remoteGroupsLabel',
+						g.visibility === 'private' ? ' (member - private group)' : ' (member)');
+				} else if(g.pending) {
+					createTiddlyElement(li, 'span', null, 'remoteGroupPending', ' - request sent, waiting for an administrator ');
+					createTiddlyButton(li, 'withdraw request', 'Withdraw your request to join this group', function() {
+						if(!confirm("Withdraw your request to join '" + g.name + "'?")) return false;
+						rs.cancelGroupRequest(g.pending.id, function(ok, message) {
+							if(!ok) {
+								displayMessage('Could not withdraw the request: ' + message);
+								return;
+							}
+							displayMessage("Request to join '" + g.name + "' withdrawn");
+							rs.loadCompanyGroups(function() { rs.refreshViews(); });
+						});
+						return false;
+					});
+				} else if(g.canRequest) {
+					createTiddlyElement(li, 'span', null, null, ' ');
+					createTiddlyButton(li, 'request to join', 'Ask an administrator to add you to this group', function() {
+						var note = prompt("Ask to join '" + g.name + "'.\n\nMessage for the administrators (optional):", '');
+						if(note === null) return false; // Cancel
+						rs.requestGroup(g.name, note, function(ok, result) {
+							if(!ok) {
+								displayMessage('Request not sent: ' + result);
+								return;
+							}
+							displayMessage("Request to join '" + g.name + "' sent. An administrator will decide.");
+							rs.loadCompanyGroups(function() { rs.refreshViews(); });
+						});
+						return false;
+					});
+				}
+			})(cgi.groups[gi]);
+		}
+	}
+};
+
+// A ready-made page with the three sections, linked from the main menu (both are shadow
+// tiddlers: edit them like any tiddler; a MainMenu tiddler of your own replaces the link)
+config.shadowTiddlers.MyRemoteAccount =
+	"<<remoteLogin>>\n<<remoteMyAccess>>\n<<remoteCompanyGroups>>";
+if(config.shadowTiddlers.MainMenu !== undefined && config.shadowTiddlers.MainMenu.indexOf('MyRemoteAccount') === -1) {
+	config.shadowTiddlers.MainMenu += "\n[[My account|MyRemoteAccount]]";
+}
+
+//--
+//-- Configuration macro (backstage -> remote storage)
 //--
 config.macros.remoteStorage = {
 	label: "Remote Storage Settings",
 	prompt: "Configure remote storage server",
 	handler: function(place) {
-		var wrapper = createTiddlyElement(place, 'div', null, 'remoteStorageConfig');
+		config.extensions.RemoteStorage.drawView(place, 'remoteStorage', { backstage: true });
+	},
+	draw: function(wrapper, opts) {
+		var rs = config.extensions.RemoteStorage;
 
 		createTiddlyElement(wrapper, 'h3', null, null, 'Remote Storage Configuration');
 
@@ -1605,13 +1925,6 @@ config.macros.remoteStorage = {
 		cacheInput.value = config.extensions.RemoteStorage.cacheTimeout;
 		createTiddlyElement(form, 'br');
 
-		// Redraw this panel (after log in / log out)
-		var rerender = function() {
-			var parent = wrapper.parentNode;
-			jQuery(wrapper).remove();
-			config.macros.remoteStorage.handler(parent);
-		};
-
 		// Save button
 		createTiddlyButton(form, 'Save Settings', 'Save remote storage configuration', function() {
 			// A login belongs to one server: changing the server URL logs out
@@ -1644,7 +1957,9 @@ config.macros.remoteStorage = {
 			if(config.extensions.RemoteStorage.autoSync) {
 				config.extensions.RemoteStorage.syncRemoteList();
 			}
-			rerender();
+			rs.refreshViews();
+			// The sections in tiddlers may now belong to another server: learn its login mode
+			if(!rs.authToken) rs.checkServerMode();
 		});
 
 		// Test connection button
@@ -1668,174 +1983,10 @@ config.macros.remoteStorage = {
 			config.extensions.RemoteStorage.syncRemoteList();
 		});
 
-		// Account: log in / log out (only servers with user accounts need this)
-		var rs = config.extensions.RemoteStorage;
-		var account = createTiddlyElement(wrapper, 'div', null, 'remoteStorageAccount');
-		createTiddlyElement(account, 'h4', null, null, 'Account');
-		if(rs.authToken) {
-			var who = 'Logged in as ' + (rs.username || '(unknown)');
-			if(rs.userGroups && rs.userGroups.length) who += ' - groups: ' + rs.userGroups.join(', ');
-			if(rs.isAdmin) who += ' - administrator';
-			createTiddlyElement(account, 'div', null, null, who);
-			createTiddlyButton(account, 'Log out', 'Log out and remove remote tiddlers from this browser', function() {
-				if(rs.logout()) rerender();
-				return false;
-			});
-		} else {
-			createTiddlyElement(account, 'div', null, null,
-				'Only for servers with user accounts. Servers that use an API key need no login.');
-			createTiddlyElement(account, 'label', null, null, 'Username: ');
-			var userInput = createTiddlyElement(account, 'input', null, null);
-			userInput.type = 'text';
-			userInput.style.width = '150px';
-			createTiddlyElement(account, 'label', null, null, ' Password: ');
-			var passInput = createTiddlyElement(account, 'input', null, null);
-			passInput.type = 'password';
-			passInput.style.width = '150px';
-			createTiddlyElement(account, 'br');
-			var doLogin = function() {
-				displayMessage('Logging in...');
-				rs.login(userInput.value, passInput.value, function(ok, message) {
-					passInput.value = '';
-					if(ok) {
-						displayMessage('Logged in as ' + rs.username);
-						rerender();
-					} else {
-						displayMessage('Login failed: ' + message);
-					}
-				});
-				return false;
-			};
-			createTiddlyButton(account, 'Log in', 'Log in to the remote server', doLogin);
-			// Enter in the password box logs in
-			passInput.onkeydown = function(e) {
-				e = e || window.event;
-				if(e.keyCode === 13) return doLogin();
-			};
-		}
-
-		// My access (step 07c): my groups, tiddlers I own (with "change groups"), tiddlers I can open
-		if(rs.authToken) {
-			var mine = createTiddlyElement(wrapper, 'div', null, 'remoteStorageMyAccess');
-			createTiddlyElement(mine, 'h4', null, null, 'My access');
-			createTiddlyButton(mine, rs.myAccess ? 'Refresh' : 'Show my access', 'Ask the server what I can access', function() {
-				rs.loadMyAccess(function(ok, message) {
-					if(ok) rerender();
-					else displayMessage('My access: ' + message);
-				});
-				return false;
-			});
-			var a = rs.myAccess;
-			if(a) {
-				createTiddlyElement(mine, 'div', null, null, 'My groups: ' +
-					(a.groups.length ? a.groups.join(', ') : '(none)') +
-					(a.defaultGroup ? ' - default: ' + a.defaultGroup : '') +
-					(a.isAdmin ? ' - administrator (can access everything)' : ''));
-
-				createTiddlyElement(mine, 'div', null, 'remoteListHeading', 'Tiddlers I own (' + a.owned.length + '):');
-				var ownedList = createTiddlyElement(mine, 'ul');
-				for(var o = 0; o < a.owned.length; o++) {
-					(function(item) {
-						var li = createTiddlyElement(ownedList, 'li');
-						createTiddlyLink(li, item.title, true);
-						createTiddlyElement(li, 'span', null, 'remoteGroupsLabel',
-							' [' + (item.groups.length ? item.groups.join(', ') : 'administrators only') + '] ');
-						createTiddlyButton(li, 'change groups', 'Choose which of your groups can see it', function() {
-							rs.groupOptions(function(options) {
-								rs.chooseGroups(item.title, options, item.groups, rs.isAdmin, function(groups) {
-									if(!groups) return;
-									rs.setTiddlerGroups(item.title, groups, function(ok, result) {
-										if(!ok) {
-											displayMessage('Could not change groups: ' + result);
-											return;
-										}
-										displayMessage("Groups of '" + item.title + "': " +
-											(result.length ? result.join(', ') : 'administrators only'));
-										rs.loadMyAccess(function() { rerender(); });
-									});
-								});
-							});
-							return false;
-						});
-					})(a.owned[o]);
-				}
-
-				createTiddlyElement(mine, 'div', null, 'remoteListHeading', 'Tiddlers I can access (' + a.accessible.length + '):');
-				var accessList = createTiddlyElement(mine, 'ul');
-				for(var c = 0; c < a.accessible.length; c++) {
-					var entry = a.accessible[c];
-					var row = createTiddlyElement(accessList, 'li');
-					createTiddlyLink(row, entry.title, true);
-					createTiddlyElement(row, 'span', null, 'remoteGroupsLabel',
-						' [' + (entry.groups.length ? entry.groups.join(', ') : 'administrators only') + ']' +
-						' - owner: ' + (entry.owner || '(none)'));
-				}
-			}
-
-			// Company groups (step 08c): public groups I can ask to join, my requests
-			var cg = createTiddlyElement(wrapper, 'div', null, 'remoteStorageCompanyGroups');
-			createTiddlyElement(cg, 'h4', null, null, 'Company groups');
-			if(rs.isAdmin) {
-				createTiddlyElement(cg, 'div', null, null, 'Administrators can access every group. ' +
-					'Groups and join requests are managed in the admin panel: ' + rs.serverUrl + '/admin/');
-			} else {
-				createTiddlyButton(cg, rs.companyGroups ? 'Refresh groups' : 'Show company groups',
-					'See the groups you can ask to join', function() {
-					rs.loadCompanyGroups(function(ok, message) {
-						if(ok) rerender();
-						else displayMessage('Company groups: ' + message);
-					});
-					return false;
-				});
-				var cgi = rs.companyGroups;
-				if(cgi) {
-					if(!cgi.groups.length) {
-						createTiddlyElement(cg, 'div', null, null, 'No groups are open for requests at the moment.');
-					}
-					var groupList = createTiddlyElement(cg, 'ul');
-					for(var gi = 0; gi < cgi.groups.length; gi++) {
-						(function(g) {
-							var li = createTiddlyElement(groupList, 'li');
-							createTiddlyElement(li, 'span', null, 'remoteGroupName', g.name);
-							if(g.description) createTiddlyElement(li, 'span', null, 'remoteGroupsLabel', ' - ' + g.description);
-							if(g.member) {
-								createTiddlyElement(li, 'span', null, 'remoteGroupsLabel',
-									g.visibility === 'private' ? ' (member - private group)' : ' (member)');
-							} else if(g.pending) {
-								createTiddlyElement(li, 'span', null, 'remoteGroupPending', ' - request sent, waiting for an administrator ');
-								createTiddlyButton(li, 'withdraw request', 'Withdraw your request to join this group', function() {
-									if(!confirm("Withdraw your request to join '" + g.name + "'?")) return false;
-									rs.cancelGroupRequest(g.pending.id, function(ok, message) {
-										if(!ok) {
-											displayMessage('Could not withdraw the request: ' + message);
-											return;
-										}
-										displayMessage("Request to join '" + g.name + "' withdrawn");
-										rs.loadCompanyGroups(function() { rerender(); });
-									});
-									return false;
-								});
-							} else if(g.canRequest) {
-								createTiddlyElement(li, 'span', null, null, ' ');
-								createTiddlyButton(li, 'request to join', 'Ask an administrator to add you to this group', function() {
-									var note = prompt("Ask to join '" + g.name + "'.\n\nMessage for the administrators (optional):", '');
-									if(note === null) return false; // Cancel
-									rs.requestGroup(g.name, note, function(ok, result) {
-										if(!ok) {
-											displayMessage('Request not sent: ' + result);
-											return;
-										}
-										displayMessage("Request to join '" + g.name + "' sent. An administrator will decide.");
-										rs.loadCompanyGroups(function() { rerender(); });
-									});
-									return false;
-								});
-							}
-						})(cgi.groups[gi]);
-					}
-				}
-			}
-		}
+		// Account, My access, Company groups: the same views as the three macros (step 08d)
+		rs.drawView(wrapper, 'remoteLogin', { backstage: true });
+		rs.drawView(wrapper, 'remoteMyAccess', { backstage: true });
+		rs.drawView(wrapper, 'remoteCompanyGroups', { backstage: true });
 
 		// Status display
 		var statusDiv = createTiddlyElement(wrapper, 'div', null, 'remoteStorageStatus');
@@ -1904,6 +2055,9 @@ jQuery(document).ready(function() {
 		setTimeout(function() {
 			// Check a saved login first (does nothing without one), then sync as before
 			config.extensions.RemoteStorage.refreshMe(function() {
+				// Show the checked login (name, groups) in the Account / My access views
+				config.extensions.RemoteStorage.refreshViews();
+
 				// Always sync the remote list first
 				config.extensions.RemoteStorage.syncRemoteList();
 
