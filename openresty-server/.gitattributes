@@ -1,0 +1,6 @@
+# These files are run by Linux (WSL / the server): keep Unix line endings even when
+# git on Windows converts line endings on checkout (core.autocrlf). A .sh file with
+# Windows line endings fails with "$'\r': command not found".
+*.sh    text eol=lf
+*.lua   text eol=lf
+*.conf  text eol=lf

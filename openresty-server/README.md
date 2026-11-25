@@ -1,0 +1,84 @@
+# OpenResty server (TiddlyWiki remote storage, PostgreSQL)
+
+The production server for the RemoteStoragePlugin: OpenResty (nginx + Lua) with PostgreSQL,
+built in the **house structure** of MuhoortLLM / MuhoortService (same `root.lua`,
+`env_helper.lua`, `log_helper.lua`, `response.lua`, `.env` + `startNginX.sh`, migrations).
+It is a port of the Node reference server in `../access-server/` - same API, same rules.
+The admin panel (`html/admin/`) is the same set of files as `../access-server/public/admin/`.
+On a server this folder is deployed as `backend/` (house deployment scripts, step 14).
+
+**Status:** step 12b - database foundation. `GET /health` (with the database status),
+CORS, the JSON envelope, the admin panel files, all tables (migrations). The API follows
+in steps 12c-12f.
+
+## One-time setup (development, WSL)
+
+1. Libraries (as `deployment/install_openresty.sh` does):
+   `sudo opm get fffonion/lua-resty-openssl`, `sudo opm get leafo/pgmoon`, `sudo opm get 3scale/lua-resty-env`
+2. A database user with the right to create its database:
+   `sudo -u postgres psql -c "CREATE ROLE tiddlywiki LOGIN CREATEDB PASSWORD '<password>';"`
+3. `cp .env.example .env` and put the password in `DB_PASSWORD`.
+4. Create the database and tables: `models/postgresql/migrate.sh`
+
+## Run (WSL, inside this folder)
+
+```bash
+./startNginX.sh       # starts in the foreground (daemon off) -> http://localhost:8080; Ctrl+C stops
+./stopNginX.sh        # from another terminal: graceful stop
+./restartNginX.sh     # reload nginx.conf (a changed .env needs stop + start)
+tail -f logs/error.log
+```
+`lua_code_cache` is off (as in the house nginx.conf): a saved `.lua` file applies with the
+next request. "lua_code_cache is off" and "the user directive ... ignored" are expected.
+
+## Migrations (house migrations.lua)
+
+```bash
+models/postgresql/migrate.sh                       # run all not yet done
+models/postgresql/migrate.sh 202611241030          # up to (not including) that one
+models/postgresql/migrate.sh 202611241010 CLEAN    # undo back to (not including) that one
+models/postgresql/migrate.sh CLEAN                 # undo all = DELETE the database
+```
+The list is `models/postgresql/tiddly/remote/migrationList.lua`. On the server the house
+portable Lua (`../Lua/lua-muhoort`) runs it; in development OpenResty's `resty`.
+
+## Checks
+
+```bash
+tools/run.sh tools/crypto_check.lua                     # password hashes = Node's
+tools/run.sh tools/crypto_check.lua ../tmp/access-users/users.json admin admin-pass-123
+tools/run.sh tools/db_check.lua                         # tables, rules, db.lua (rolled back)
+```
+Over HTTP: `node verify/openresty_check.js` (project root); from step 12c on also the step
+09 tests: `node access-server/tests/run.js --url http://localhost:8080`.
+
+## Settings (.env)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` | `127.0.0.1` / `5432` / `tiddlywiki` / `tiddlywiki` | PostgreSQL |
+| `DB_PASSWORD` | (required) | startNginX.sh refuses to start without it |
+| `AUTH_MODE` | `users` | username/password login |
+| `SESSION_TTL` | `28800` | login valid for 8 hours |
+| `SETUP_ALLOW_REMOTE` | `false` | first-admin setup only from this computer |
+| `UNGROUPED_POLICY` | `admin` | tiddlers without a group: `admin` or `everyone` |
+| `CORS_ORIGIN` | `*` | browser origin allowed to call the API |
+| `DOMAIN` / `SUBDOMAIN` | `localhost` / `wiki` | log lines and the start-up banner |
+Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.conf`.
+
+## Files
+
+| File | From | Role |
+|---|---|---|
+| `conf/nginx.conf`, `conf/mime.types` | house layout | port, env lines, body size, admin panel files and headers, SSL lines for deployment |
+| `root.lua` | house (= root_for_reference.lua) + CORS, prefix | entry point: route loop, JSON 500/404 |
+| `env_helper.lua`, `log_helper.lua`, `globals.lua` | house (unchanged; own version string) | settings from the environment, log lines `[v= rid= ip=]` |
+| `response.lua` | house + `response.array()` | envelope `{RESP "SUCCESS"/"ERROR", CODE, MSG, DATA, META}` |
+| `settings.lua` | new | defaults for the settings |
+| `request.lua`, `crypto.lua`, `db.lua` | port of the Node `lib/` | method dispatch / query / token; PBKDF2 (lua-resty-openssl); PostgreSQL |
+| `controllers/tiddly/remote/controller.lua`, `handlers/health.lua` | house shape | routes |
+| `models/postgresql/migrations.lua`, `config.lua`, `errorH.lua` | house (unchanged) | migration runner |
+| `models/postgresql/tiddly/remote/migrationList.lua` | new, house format | the tables |
+| `models/postgresql/migrate.sh`, `tools/run.sh` | new | run them with .env loaded |
+| `startNginX.sh`, `stopNginX.sh`, `restartNginX.sh` | house | start / stop / reload |
+| `html/admin/` | copy of `access-server/public/admin/` | admin panel |

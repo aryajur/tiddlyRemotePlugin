@@ -1,11 +1,12 @@
 {
   "name": "tiddlywiki-access-server",
-  "version": "0.8.5",
+  "version": "0.9.0",
   "private": true,
   "description": "Remote storage server for TiddlyWiki RemoteStoragePlugin with access control (structured like the OpenResty root.lua style for a later port)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "test": "node tests/run.js",
     "users": "node tools/users_cli.js",
     "tiddlers": "node tools/tiddlers_cli.js"
   },

@@ -159,7 +159,8 @@
 			loggedOut('This account is no longer an administrator.', 'error');
 			throw ApiError(403, msg, true);
 		}
-		if (!res.ok || !envelope || envelope.RESP !== 'OK') {
+		// RESP is "OK" (Node server) or "SUCCESS" (OpenResty server, house response.lua)
+		if (!res.ok || !envelope || (envelope.RESP !== 'OK' && envelope.RESP !== 'SUCCESS')) {
 			throw ApiError(res.status, msg);
 		}
 		return envelope.DATA;

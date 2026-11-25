@@ -1,0 +1,6 @@
+# Written by nginx while running
+logs/
+*_temp/
+
+# Local settings with the database password
+.env
