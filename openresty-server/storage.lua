@@ -5,6 +5,7 @@
 --     storage.get(title)           -> the tiddler (all its properties + groups + owner) or nil
 --     storage.listAll(withText)    -> every tiddler, ordered by title (text only if asked)
 --     storage.put(tiddler, groups, owner) -> stores it (insert or update, in one transaction)
+--     storage.setGroups(title, groups) / storage.setOwner(title, owner)   (admin, My access)
 --     storage.remove(title)        -> true if deleted, false if it did not exist
 --
 -- A tiddler keeps every property the plugin sent, as the Node file did:
@@ -111,6 +112,29 @@ ON CONFLICT (title) DO UPDATE SET
         return true
     end)
     if not ok then error("database: " .. tostring(err), 0) end
+    return true
+end
+
+-- Only the groups of a tiddler (the text and its revision stay as they are)
+function M.setGroups(title, groups)
+    local ok, err = db.transaction(function(q)
+        local r, e = q("DELETE FROM tiddler_groups WHERE title = $1", title)
+        if not r then error(e, 0) end
+        if #groups > 0 then
+            r, e = q([[INSERT INTO tiddler_groups (title, group_name, position)
+                SELECT $1, g, ord - 1 FROM jsonb_array_elements_text($2::jsonb) WITH ORDINALITY AS x(g, ord)]],
+                title, cjson.encode(response.array(groups)))
+            if not r then error(e, 0) end
+        end
+        return true
+    end)
+    if not ok then error("database: " .. tostring(err), 0) end
+    return true
+end
+
+-- Only the owner of a tiddler (username, or nil = no owner)
+function M.setOwner(title, owner)
+    db.mustQuery("UPDATE tiddlers SET owner = $2 WHERE title = $1", title, owner)
     return true
 end
 

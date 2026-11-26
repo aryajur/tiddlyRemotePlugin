@@ -10,7 +10,6 @@
 --   private - only its members (and administrators) see it; only an admin adds people
 --   admin   - administrators only: only they see it, and only they can be members
 --
--- Step 12c: what login and the tiddler API need. The admin parts follow in step 12d.
 
 local cjson = require("cjson")
 local db = require("db")
@@ -29,6 +28,26 @@ local function charCount(s)
     -- characters, not bytes (Node counts characters too)
     local _, n = s:gsub("[^\128-\191]", "")
     return n
+end
+M.charCount = charCount
+
+-- The first n characters of s (never cuts a character in half)
+function M.cutText(s, n)
+    if charCount(s) <= n then return s end
+    local count, i = 0, 1
+    while i <= #s do
+        local c = s:byte(i)
+        if c < 0x80 or c >= 0xC0 then
+            count = count + 1
+            if count > n then break end
+        end
+        i = i + 1
+    end
+    return s:sub(1, i - 1)
+end
+
+function M.trim(s)
+    return type(s) == "string" and (s:gsub("^%s+", ""):gsub("%s+$", "")) or ""
 end
 
 function M.normalizeName(name)
@@ -106,6 +125,41 @@ function M.publicUser(user)
         disabled = user.disabled == true,
         created = user.created or cjson.null,
     }
+end
+
+function M.checkVisibility(value)
+    if M.VISIBILITIES[value] then return nil end
+    return 'visibility must be "public", "private" or "admin"'
+end
+
+-- Every user (public fields only), sorted by name
+function M.listUsers()
+    local list = response.array({})
+    for _, row in ipairs(db.mustQuery(USER_SQL .. " ORDER BY u.username")) do
+        list[#list + 1] = M.publicUser(record(row))
+    end
+    return list
+end
+
+-- Administrators that are not disabled
+function M.activeAdminCount()
+    return tonumber(db.mustQueryOne("SELECT count(*) AS n FROM users WHERE is_admin AND NOT disabled").n) or 0
+end
+
+-- Would deleting, disabling or demoting this user leave NO active administrator?
+function M.wouldRemoveLastAdmin(user)
+    return user ~= nil and user.isAdmin and not user.disabled and M.activeAdminCount() <= 1
+end
+
+-- Names in the list that are administrators-only groups ({} if none), in list order
+function M.adminOnlyGroups(list)
+    local result = {}
+    if not list or #list == 0 then return result end
+    local rows = db.mustQuery([[SELECT x.g FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY AS x(g, ord)
+        JOIN groups ON groups.name = x.g WHERE groups.visibility = 'admin' ORDER BY x.ord]],
+        cjson.encode(response.array(list)))
+    for _, row in ipairs(rows) do result[#result + 1] = row.g end
+    return result
 end
 
 -- name -> { visibility = ... } for every group (read once per request by the caller)
