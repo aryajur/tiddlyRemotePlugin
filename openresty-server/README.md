@@ -7,9 +7,10 @@ It is a port of the Node reference server in `../access-server/` - same API, sam
 The admin panel (`html/admin/`) is the same set of files as `../access-server/public/admin/`.
 On a server this folder is deployed as `backend/` (house deployment scripts, step 14).
 
-**Status:** step 12b - database foundation. `GET /health` (with the database status),
-CORS, the JSON envelope, the admin panel files, all tables (migrations). The API follows
-in steps 12c-12f.
+**Status:** step 12c - login and tiddlers. First-administrator setup, login / logout /
+"me", the tiddler API (list, open, save, delete) and search, with the group and owner rules
+of the Node server. The admin API and My access follow in step 12d, company groups / join
+requests in step 12e.
 
 ## One-time setup (development, WSL)
 
@@ -48,9 +49,10 @@ portable Lua (`../Lua/lua-muhoort`) runs it; in development OpenResty's `resty`.
 tools/run.sh tools/crypto_check.lua                     # password hashes = Node's
 tools/run.sh tools/crypto_check.lua ../tmp/access-users/users.json admin admin-pass-123
 tools/run.sh tools/db_check.lua                         # tables, rules, db.lua (rolled back)
+tools/run.sh tools/acl_check.lua                        # the access rules (no database needed)
 ```
-Over HTTP: `node verify/openresty_check.js` (project root); from step 12c on also the step
-09 tests: `node access-server/tests/run.js --url http://localhost:8080`.
+Over HTTP (project root): `node verify/openresty_check.js`, and the step 09 tests:
+`node access-server/tests/run.js --url http://localhost:8080 --only basics` (all suites from step 12e).
 
 ## Settings (.env)
 
@@ -75,10 +77,13 @@ Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.co
 | `env_helper.lua`, `log_helper.lua`, `globals.lua` | house (unchanged; own version string) | settings from the environment, log lines `[v= rid= ip=]` |
 | `response.lua` | house + `response.array()` | envelope `{RESP "SUCCESS"/"ERROR", CODE, MSG, DATA, META}` |
 | `settings.lua` | new | defaults for the settings |
-| `request.lua`, `crypto.lua`, `db.lua` | port of the Node `lib/` | method dispatch / query / token; PBKDF2 (lua-resty-openssl); PostgreSQL |
-| `controllers/tiddly/remote/controller.lua`, `handlers/health.lua` | house shape | routes |
+| `request.lua`, `crypto.lua`, `db.lua` | port of the Node `lib/` | request body / title / query / token; PBKDF2 (lua-resty-openssl); PostgreSQL |
+| `auth.lua`, `sessions.lua`, `users.lua`, `acl.lua`, `storage.lua` | port of the Node `lib/` | login check per request; login tokens (table sessions); users and groups; the access rules; tiddlers |
+| `controllers/tiddly/remote/controller.lua` | house shape | the route list |
+| `handlers/health.lua`, `session.lua`, `tiddlers.lua`, `search.lua` | port of the Node handlers | /health; setup, login, logout, me; the tiddler API; search |
 | `models/postgresql/migrations.lua`, `config.lua`, `errorH.lua` | house (unchanged) | migration runner |
 | `models/postgresql/tiddly/remote/migrationList.lua` | new, house format | the tables |
 | `models/postgresql/migrate.sh`, `tools/run.sh` | new | run them with .env loaded |
+| `tools/crypto_check.lua`, `db_check.lua`, `acl_check.lua` | new | checks without HTTP |
 | `startNginX.sh`, `stopNginX.sh`, `restartNginX.sh` | house | start / stop / reload |
 | `html/admin/` | copy of `access-server/public/admin/` | admin panel |

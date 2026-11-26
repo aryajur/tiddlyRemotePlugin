@@ -4,6 +4,7 @@
 --     local db = require("db")
 --     local rows, err = db.query("SELECT * FROM users WHERE username = $1", name)
 --     local one, err  = db.queryOne("SELECT count(*) AS n FROM users")
+--     local rows      = db.mustQuery(...)                   -- handlers: a failure -> JSON 500
 --     local ok, err   = db.transaction(function(q)          -- q = query on the SAME connection
 --         q("INSERT INTO groups (name) VALUES ($1)", "hr")
 --         q("UPDATE ...")
@@ -137,6 +138,19 @@ function M.transaction(fn)
         return nil, tostring(result)
     end
     return nil, extra or "transaction cancelled"
+end
+
+-- For request handlers: like query/queryOne, but a database failure raises an error.
+-- root.lua catches it, logs it and answers a JSON 500 "Internal server error", so a
+-- broken database never produces a half-done or misleading reply.
+function M.mustQuery(sql, ...)
+    local rows, err = M.query(sql, ...)
+    if not rows then error("database: " .. tostring(err), 0) end
+    return rows
+end
+
+function M.mustQueryOne(sql, ...)
+    return M.mustQuery(sql, ...)[1]
 end
 
 -- Is the database reachable and migrated? -> "ok" | "no tables" | "unreachable"
