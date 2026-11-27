@@ -1,7 +1,7 @@
 /***
 |Name|zzz_RemoteStoragePlugin|
 |Description|Store tiddlers on a remote server instead of in the HTML file (loads after other plugins)|
-|Version|1.14.0|
+|Version|1.15.1|
 |Author|Assistant|
 |~CoreVersion|2.6.6|
 |Type|plugin|
@@ -9,7 +9,7 @@
 !!!!!Code
 ***/
 //{{{
-version.extensions.RemoteStoragePlugin = { major: 1, minor: 14, revision: 0, date: new Date(2026, 10, 17) };
+version.extensions.RemoteStoragePlugin = { major: 1, minor: 15, revision: 1, date: new Date(2026, 10, 28) };
 
 (function($) {
 
@@ -24,6 +24,7 @@ config.extensions.RemoteStorage = {
 	pendingChanges: {}, // Queue for offline changes
 	isOnline: true,
 	lastSyncTime: 0, // Track when we last synced the remote list
+	lastUser: '', // Who was logged in last in this browser (kept after logout, step 10b)
 	searchRemote: true, // Enable remote search
 	authToken: '', // Login token for servers with user accounts (empty = not logged in)
 	username: '', // Logged-in user (servers with user accounts)
@@ -83,6 +84,10 @@ config.extensions.RemoteStorage.saveSession = function() {
 	if(window.localStorage) {
 		localStorage.setItem('RemoteStorage.authToken', this.authToken);
 		localStorage.setItem('RemoteStorage.username', this.username);
+		if(this.username) {
+			this.lastUser = this.username;
+			localStorage.setItem('RemoteStorage.lastUser', this.username);
+		}
 	}
 };
 
@@ -141,6 +146,20 @@ config.extensions.RemoteStorage.login = function(username, password, callback) {
 			if(!data || !data.token) {
 				callback(false, 'Unexpected reply from the server');
 				return;
+			}
+			// A DIFFERENT person logs in (a shared PC): nothing of the previous user may
+			// stay visible - remove the remote tiddlers in this browser first (step 10b).
+			// The new user's own list is loaded right after. Changes the previous user had
+			// not sent yet are not sent under the new name.
+			var newUser = (data.user && data.user.username) || String(username).toLowerCase();
+			if(rs.lastUser !== newUser) {
+				rs.removeRemoteTiddlersLocally();
+				if(rs.lastUser && Object.keys(rs.pendingChanges).length) {
+					displayMessage(Object.keys(rs.pendingChanges).length + " change(s) of " + rs.lastUser +
+						" that were not sent to the server have been discarded (they belong to that user).");
+					rs.pendingChanges = {};
+					if(window.localStorage) localStorage.setItem('RemoteStorage.pendingChanges', JSON.stringify(rs.pendingChanges));
+				}
 			}
 			rs.authToken = data.token;
 			rs.username = '';
@@ -202,6 +221,22 @@ config.extensions.RemoteStorage.removeRemoteTiddlersLocally = function() {
 		originalDeleteTiddler.call(store, titles[i]);
 	}
 	this.cache = {};
+	// Search results (SearchOptionsPlugin's "SearchResults" tiddler) may still list the
+	// removed titles: close it, and redraw open tiddlers that showed or linked them (step 10b)
+	if(titles.length) {
+		if(story.getTiddler && story.getTiddler('SearchResults')) story.closeTiddler('SearchResults', false);
+		if(typeof story.refreshAllTiddlers === 'function') story.refreshAllTiddlers();
+	}
+	// SearchOptionsPlugin (and TiddlyWiki) also list found titles in the MESSAGE AREA at the
+	// top ("1 tiddlers found matching ..."): clear it too, so no removed title stays visible
+	// (1.15.1). Messages shown after this (e.g. "Logged out ...") appear normally.
+	if(titles.length && typeof clearMessage === 'function') clearMessage();
+	// The low-level delete above does not tell TiddlyWiki to redraw its lists: the sidebar
+	// (Timeline, All) and search result popups kept the removed titles until F5 (1.15.1)
+	if(titles.length) {
+		if(typeof Popup !== 'undefined' && Popup && typeof Popup.remove === 'function') Popup.remove();
+		if(typeof store.notifyAll === 'function') store.notifyAll();
+	}
 	// Removing them is not a change the user has to save
 	store.setDirty(wasDirty);
 	return titles.length;
@@ -239,9 +274,14 @@ config.extensions.RemoteStorage.logout = function() {
 //--
 
 // Copy groups/owner from a server reply (list entry or tiddler) into the local fields
-config.extensions.RemoteStorage.applyServerInfo = function(tiddler, info) {
+// keepRevision: the text in this browser is NOT the one from this reply (a list sync of a
+// loaded tiddler) - then its revision must stay the one the text belongs to (step 10b).
+config.extensions.RemoteStorage.applyServerInfo = function(tiddler, info, keepRevision) {
 	if(!tiddler || !info) return;
 	if(!tiddler.fields) tiddler.fields = {};
+	if(!keepRevision && info.hasOwnProperty('revision') && info.revision !== null && info.revision !== undefined) {
+		tiddler.fields['remote.revision'] = String(info.revision);
+	}
 	if(info.hasOwnProperty('groups') && Array.isArray(info.groups)) {
 		tiddler.fields['remote.groups'] = info.groups.join(',');
 	}
@@ -436,6 +476,63 @@ config.extensions.RemoteStorage.cancelGroupRequest = function(id, callback) {
 };
 
 // PUT /api/me/tiddler-groups for a tiddler this user owns (admins: any). callback(ok, groupsOrMessage)
+// ---- Edit conflicts (step 10b; needs a server with "revisions", e.g. OpenResty) ----
+// Someone else saved this tiddler on the server since this browser loaded it. Nothing is
+// lost: YOUR text is kept as a new LOCAL tiddler "<title> (my version <time>)", and the
+// server's version is loaded into the original - compare them and save again.
+config.extensions.RemoteStorage.handleConflict = function(tiddler, info) {
+	var rs = this;
+	var title = tiddler.title;
+	var d = new Date();
+	var pad = function(n) { return (n < 10 ? '0' : '') + n; };
+	var copyTitle = title + ' (my version ' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+		' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ')';
+	var fields = {};
+	for(var f in (tiddler.fields || {})) {
+		if(tiddler.fields.hasOwnProperty(f) && f.indexOf('remote.') !== 0 && f.indexOf('server.') !== 0) fields[f] = tiddler.fields[f];
+	}
+	store.saveTiddler(copyTitle, copyTitle, tiddler.text, config.options.txtUserName, new Date(),
+		tiddler.tags || [], fields);
+	displayMessage("'" + title + "' was changed on the server by " + ((info && info.modifier) || 'someone else') +
+		" while you edited it. Your version is kept as the local tiddler '" + copyTitle +
+		"'; the server's version is loaded now. Compare them and save again.");
+	rs.removeCachedTiddler(title);
+	var adaptor = new RemoteStorageAdaptor();
+	adaptor.getTiddler(title, {}, null, function(context) {
+		if(context.status && context.tiddler) {
+			context.tiddler.setRemote(true);
+			var wasDirty = store.isDirty();
+			store.addTiddler(context.tiddler);
+			store.setDirty(wasDirty);
+			if(story.getTiddler(title)) story.refreshTiddler(title, null, true);
+		}
+		story.displayTiddler(null, copyTitle);
+	});
+};
+
+// ---- Own password (step 10b; needs a server with "passwordChange", e.g. OpenResty) ----
+// callback(ok, message)
+config.extensions.RemoteStorage.changePassword = function(currentPassword, newPassword, callback) {
+	var rs = this;
+	$.ajax({
+		url: rs.serverUrl + '/api/me/password',
+		type: 'PUT',
+		contentType: 'application/json',
+		headers: rs.getAuthHeaders(rs.apiKey),
+		data: JSON.stringify({ currentPassword: currentPassword, newPassword: newPassword }),
+		success: function() { callback(true); },
+		error: function(xhr) {
+			if(rs.checkUnauthorized(xhr, rs.serverUrl + '/api/me/password')) {
+				callback(false, 'Your login has ended. Log in again.');
+			} else if(xhr.status === 404) {
+				callback(false, 'This server does not support changing your password here. Ask an administrator.');
+			} else {
+				callback(false, rs.errorText(xhr));
+			}
+		}
+	});
+};
+
 config.extensions.RemoteStorage.setTiddlerGroups = function(title, groups, callback) {
 	var rs = this;
 	var url = rs.serverUrl + '/api/me/tiddler-groups';
@@ -856,7 +953,7 @@ RemoteStorageAdaptor.prototype.putTiddler = function(tiddler, context, userParam
 	// Fields without the display-only copies of groups/owner (the server decides those)
 	var fields = {};
 	for(var f in tiddler.fields) {
-		if(tiddler.fields.hasOwnProperty(f) && f !== 'remote.groups' && f !== 'remote.owner') {
+		if(tiddler.fields.hasOwnProperty(f) && f !== 'remote.groups' && f !== 'remote.owner' && f !== 'remote.revision') {
 			fields[f] = tiddler.fields[f];
 		}
 	}
@@ -872,6 +969,10 @@ RemoteStorageAdaptor.prototype.putTiddler = function(tiddler, context, userParam
 	};
 	// Groups chosen in the group picker (step 07c); otherwise the server decides
 	if(context && Array.isArray(context.groups)) data.groups = context.groups;
+	// The revision this text is based on: the server refuses the save (409) if someone else
+	// saved in between, instead of silently overwriting their changes (step 10b)
+	var baseRevision = tiddler.fields && parseInt(tiddler.fields['remote.revision'], 10);
+	if(!(context && context.noRevision) && baseRevision > 0) data.revision = baseRevision;
 
 	var adaptor = this;
 	$.ajax({
@@ -888,10 +989,14 @@ RemoteStorageAdaptor.prototype.putTiddler = function(tiddler, context, userParam
 			// Update cache
 			config.extensions.RemoteStorage.cacheTiddler(tiddler);
 
-			// Sync remote list after successful save
-			adaptor.getTiddlerList({}, null, function(listContext) {
-				// List is automatically updated in getTiddlerList success handler
-			});
+			// Sync remote list after successful save - not in the middle of a rename: the old
+			// title is still on the server until the DELETE that follows (1.15.1: it briefly came
+			// back as "Found new remote tiddler"); that DELETE syncs the list afterwards
+			if(!(context && context.noListSync)) {
+				adaptor.getTiddlerList({}, null, function(listContext) {
+					// List is automatically updated in getTiddlerList success handler
+				});
+			}
 
 			context.status = true;
 			if(callback) callback(context, userParams);
@@ -900,6 +1005,12 @@ RemoteStorageAdaptor.prototype.putTiddler = function(tiddler, context, userParam
 			config.extensions.RemoteStorage.checkUnauthorized(xhr, url);
 			context.status = false;
 			context.statusText = 'Error saving tiddler: ' + config.extensions.RemoteStorage.errorText(xhr);
+			if(xhr.status === 409) {
+				try {
+					var reply = JSON.parse(xhr.responseText);
+					if(reply && reply.DATA && reply.DATA.conflict) context.conflict = reply.DATA;
+				} catch(e) {}
+			}
 			if(callback) callback(context, userParams);
 		}
 	});
@@ -1009,8 +1120,17 @@ config.extensions.RemoteStorage.updateRemoteList = function(remoteTiddlers) {
 			store.addTiddler(placeholder);
 			displayMessage("Found new remote tiddler: " + title);
 		} else if(localTiddler.isRemote()) {
-			// Keep groups/owner up to date (an owner or admin may have changed them)
-			this.applyServerInfo(localTiddler, remoteTiddler);
+			// Keep groups/owner up to date (an owner or admin may have changed them). A
+			// placeholder takes the new revision too; a loaded tiddler keeps the revision
+			// its text belongs to, so a save based on old text is detected (step 10b).
+			this.applyServerInfo(localTiddler, remoteTiddler,
+				localTiddler.text !== '[This tiddler is stored remotely]');
+		} else {
+			// A LOCAL tiddler with the same title as a remote one: the wiki shows the local
+			// one and the server's is hidden - say so once (step 10b)
+			this.notifyOnce('clash:' + title, "There is a local tiddler '" + title + "' and a remote tiddler with " +
+				"the same title on the server. This wiki shows the LOCAL one. Rename or delete the local " +
+				"tiddler to see the server's version.");
 		}
 		if(localTiddler && localTiddler.isRemote() && localTiddler.text === '[This tiddler is stored remotely]') {
 			// Update placeholder metadata if needed
@@ -1038,7 +1158,7 @@ config.extensions.RemoteStorage.updateRemoteList = function(remoteTiddlers) {
 			// Remove the placeholder locally ONLY: store.deleteTiddler is overridden below and
 			// would also send a DELETE to the server for remote tiddlers.
 			originalDeleteTiddler.call(store, title);
-			displayMessage("Remote tiddler deleted from server: " + title);
+			displayMessage("Remote tiddler no longer available: " + title + " (deleted on the server, or you no longer have access)");
 		}
 	});
 
@@ -1106,30 +1226,34 @@ config.extensions.RemoteStorage.queueChange = function(operation, data) {
 config.extensions.RemoteStorage.syncPendingChanges = function() {
 	if(!this.isOnline) return;
 
+	var rs = this;
 	var adaptor = new RemoteStorageAdaptor();
-	for(var key in this.pendingChanges) {
-		var change = this.pendingChanges[key];
-		switch(change.operation) {
-			case 'put':
-				adaptor.putTiddler(change.data, {}, null, function(context) {
-					if(context.status) {
-						delete config.extensions.RemoteStorage.pendingChanges[key];
-					}
-				});
-				break;
-			case 'delete':
-				adaptor.deleteTiddler(change.data.title, {}, null, function(context) {
-					if(context.status) {
-						delete config.extensions.RemoteStorage.pendingChanges[key];
-					}
-				});
-				break;
+	// Each answer removes ITS OWN entry and saves the queue at once (step 10b: before, all
+	// answers shared one loop variable and the queue was saved before any answer came)
+	var done = function(key) {
+		delete rs.pendingChanges[key];
+		if(window.localStorage) {
+			localStorage.setItem('RemoteStorage.pendingChanges', JSON.stringify(rs.pendingChanges));
 		}
-	}
-	// Update localStorage
-	if(window.localStorage) {
-		localStorage.setItem('RemoteStorage.pendingChanges', JSON.stringify(this.pendingChanges));
-	}
+	};
+	Object.keys(this.pendingChanges).forEach(function(key) {
+		var change = rs.pendingChanges[key];
+		if(change.operation === 'put') {
+			adaptor.putTiddler(change.data, {}, null, function(context) {
+				if(context.status) {
+					done(key);
+				} else if(context.conflict) {
+					// Changed on the server while offline: keep both versions
+					done(key);
+					rs.handleConflict(change.data, context.conflict);
+				}
+			});
+		} else if(change.operation === 'delete') {
+			adaptor.deleteTiddler(change.data.title, {}, null, function(context) {
+				if(context.status) done(key);
+			});
+		}
+	});
 };
 
 // Load pending changes from localStorage on startup
@@ -1199,7 +1323,15 @@ store.saveTiddler = function(title, newTitle, newBody, modifier, modified, tags,
 	if(newTiddler && newTiddler.isRemote()) {
 		// Save to remote server
 		var adaptor = new RemoteStorageAdaptor();
-		adaptor.putTiddler(newTiddler, {}, null, function(context) {
+		// A renamed tiddler is new under its new title: ask for the groups it had (the server
+		// keeps those the user may choose); no revision, it is a new tiddler there (step 10b)
+		var putContext = renamedFrom ? { groups: config.extensions.RemoteStorage.groupsOf(existingTiddler), noRevision: true, noListSync: true } : {};
+		if(renamedFrom && !putContext.groups.length) delete putContext.groups;
+		adaptor.putTiddler(newTiddler, putContext, null, function(context) {
+			if(!context.status && context.conflict) {
+				config.extensions.RemoteStorage.handleConflict(newTiddler, context.conflict);
+				return;
+			}
 			if(context.status) {
 				// Clear the dirty flag since we've saved to remote
 				store.setDirty(false);
@@ -1471,6 +1603,40 @@ config.extensions.RemoteStorage.syncRemoteTiddlers = function() {
 };
 
 // Modify toolbar creation to check remote status
+// TiddlyWiki's "delete" command: refuse BEFORE asking and closing, when only the owner or an
+// administrator may delete this remote tiddler (step 10b - before, it was refused but the
+// tiddler was closed anyway, which looked like a delete)
+if(config.commands.deleteTiddler && config.commands.deleteTiddler.handler) {
+	var originalDeleteCommand = config.commands.deleteTiddler.handler;
+	config.commands.deleteTiddler.handler = function(event, src, title) {
+		var t = store.fetchTiddler(title);
+		var blocked = (t && t.isRemote()) ? config.extensions.RemoteStorage.deleteBlockedReason(t) : null;
+		if(blocked) {
+			displayMessage(blocked);
+			return false;
+		}
+		return originalDeleteCommand.apply(this, arguments);
+	};
+}
+
+// TiddlyWiki 2.10 draws toolbar buttons with createCommand (not invokeCommand), so the
+// "remote ✓" style was never shown there (step 10b)
+if(typeof config.macros.toolbar.createCommand === 'function') {
+	var originalCreateCommand = config.macros.toolbar.createCommand;
+	config.macros.toolbar.createCommand = function(place, commandName, tiddler, className) {
+		var before = place ? place.lastChild : null;
+		var result = originalCreateCommand.apply(this, arguments);
+		if(commandName === 'remoteStorage' && tiddler && typeof tiddler.isRemote === 'function' && tiddler.isRemote()) {
+			var btn = place ? place.lastChild : null;
+			if(btn && btn !== before) {
+				jQuery(btn).addClass('remoteStorage remoteActive').text(config.commands.remoteStorage.text + ' \u2713');
+				btn.setAttribute('title', 'This tiddler is stored remotely');
+			}
+		}
+		return result;
+	};
+}
+
 var originalInvokeCommand = config.macros.toolbar.invokeCommand;
 config.macros.toolbar.invokeCommand = function(place, title, subTitle, className, params) {
 	var tiddler = store.fetchTiddler(title);
@@ -1655,6 +1821,51 @@ config.macros.remoteLogin = {
 			createTiddlyElement(view, 'div', null, null, who);
 			createTiddlyButton(view, 'Log out', 'Log out and remove remote tiddlers from this browser', function() {
 				if(rs.logout()) rs.refreshViews();
+				return false;
+			});
+			// Change your own password (step 10b)
+			if(!rs.showPasswordForm) {
+				createTiddlyElement(view, 'span', null, null, ' ');
+				createTiddlyButton(view, 'Change password', 'Change your own password', function() {
+					rs.showPasswordForm = true;
+					rs.refreshViews();
+					return false;
+				});
+				return;
+			}
+			var pwBox = createTiddlyElement(view, 'div', null, 'remotePasswordForm');
+			var pwInput = function(label) {
+				createTiddlyElement(pwBox, 'label', null, null, label);
+				var i = createTiddlyElement(pwBox, 'input', null, null);
+				i.type = 'password';
+				i.style.width = '150px';
+				createTiddlyElement(pwBox, 'br');
+				return i;
+			};
+			var curInput = pwInput('Current password: ');
+			var newInput = pwInput('New password: ');
+			var againInput = pwInput('New password again: ');
+			createTiddlyButton(pwBox, 'Save new password', 'Change your password', function() {
+				if(newInput.value !== againInput.value) {
+					displayMessage('The two new passwords are not the same.');
+					return false;
+				}
+				rs.changePassword(curInput.value, newInput.value, function(ok, message) {
+					curInput.value = newInput.value = againInput.value = '';
+					if(ok) {
+						rs.showPasswordForm = false;
+						displayMessage('Password changed. Your logins in other browsers have ended.');
+						rs.refreshViews();
+					} else {
+						displayMessage('Password not changed: ' + message);
+					}
+				});
+				return false;
+			});
+			createTiddlyElement(pwBox, 'span', null, null, ' ');
+			createTiddlyButton(pwBox, 'Cancel', 'Do not change the password', function() {
+				rs.showPasswordForm = false;
+				rs.refreshViews();
 				return false;
 			});
 			return;
@@ -2037,6 +2248,8 @@ if(window.localStorage) {
 	if(savedToken) config.extensions.RemoteStorage.authToken = savedToken;
 	var savedUser = localStorage.getItem('RemoteStorage.username');
 	if(savedUser) config.extensions.RemoteStorage.username = savedUser;
+	var lastUser = localStorage.getItem('RemoteStorage.lastUser');
+	if(lastUser) config.extensions.RemoteStorage.lastUser = lastUser;
 }
 
 // Add to backstage
