@@ -19,6 +19,7 @@ local crypto = require("crypto")
 local db = require("db")
 local sessions = require("sessions")
 local users = require("users")
+local loginlimit = require("loginlimit")
 
 local M = {}
 
@@ -69,16 +70,26 @@ function M.login(path)
     local c = credentials()
     if c.error then return response.error(400, c.error) end
 
+    -- Too many wrong passwords for this username: refused without checking (step 10a)
+    local wait = loginlimit.locked(c.username)
+    if wait then
+        ngx.log(ngx.WARN, log.build_context(), 'LOGIN REFUSED: "', c.username, '" is locked (', wait, ' s left)')
+        return response.error(429, loginlimit.message(wait))
+    end
+
     local record = users.getUser(c.username)
     if not record then
         crypto.burnTime(c.password)   -- same response time as a wrong password
+        loginlimit.failed(c.username)
         ngx.log(ngx.WARN, log.build_context(), 'LOGIN FAILED: unknown user "', c.username, '"')
         return response.error(401, "Invalid username or password")
     end
     if not crypto.verifyPassword(c.password, record.passwordHash) then
+        loginlimit.failed(c.username)
         ngx.log(ngx.WARN, log.build_context(), 'LOGIN FAILED: wrong password for "', c.username, '"')
         return response.error(401, "Invalid username or password")
     end
+    loginlimit.succeeded(c.username)
     if record.disabled then
         ngx.log(ngx.WARN, log.build_context(), 'LOGIN REFUSED: account disabled "', c.username, '"')
         return response.error(403, "This account is disabled. Ask an administrator.")

@@ -7,6 +7,9 @@
 --                                    accessible: [ {title, groups, owner, modified} ],  tiddlers this user can open
 --                                    counts:     { owned, accessible }
 --                                  }
+--   PUT /api/me/password        {currentPassword, newPassword}   (step 10a)
+--                               -> change your own password; your OTHER logins end, this one
+--                                  stays. A wrong current password counts as a failed login.
 --   PUT /api/me/tiddler-groups  {title, groups: [...]}
 --                               -> change the groups of ONE tiddler the user owns
 --                                  (administrators: any tiddler). Same rules as a PUT with
@@ -22,6 +25,9 @@ local response = require("response")
 local storage = require("storage")
 local users = require("users")
 local acl = require("acl")
+local db = require("db")
+local crypto = require("crypto")
+local loginlimit = require("loginlimit")
 
 local M = {}
 
@@ -51,6 +57,37 @@ function M.access(path)
         accessible = accessible,
         counts = { owned = #owned, accessible = #accessible },
     })
+end
+
+function M.changePassword(path)
+    local user = ngx.ctx.user
+    local body = request.jsonBody()
+    if body.error then return response.error(400, body.error) end
+    local b = type(body.data) == "table" and body.data or {}
+    if type(b.currentPassword) ~= "string" or b.currentPassword == "" or type(b.newPassword) ~= "string" then
+        return response.error(400, "currentPassword and newPassword are required")
+    end
+    local wait = loginlimit.locked(user.username)
+    if wait then return response.error(429, loginlimit.message(wait)) end
+    local record = users.getUser(user.username)
+    -- 400, not 401: the plugin would treat a 401 as "logged out"
+    if not record or not crypto.verifyPassword(b.currentPassword, record.passwordHash) then
+        loginlimit.failed(user.username)
+        ngx.log(ngx.WARN, log.build_context(), 'PASSWORD CHANGE REFUSED: wrong current password for "', user.username, '"')
+        return response.error(400, "Your current password is not correct")
+    end
+    local problem = users.checkPassword(b.newPassword)
+    if problem then return response.error(400, problem) end
+    if b.newPassword == b.currentPassword then
+        return response.error(400, "The new password must be different from the current one")
+    end
+    db.mustQuery("UPDATE users SET password_hash = $2 WHERE username = $1", user.username, crypto.hashPassword(b.newPassword))
+    -- Logins elsewhere (another browser, a lost laptop) end; this one stays
+    db.mustQuery("DELETE FROM sessions WHERE username = $1 AND token_hash <> $2", user.username, crypto.sha256hex(ngx.ctx.token))
+    loginlimit.succeeded(user.username)
+    ngx.log(ngx.NOTICE, log.build_context(), 'PASSWORD CHANGED: "', user.username, '" (own password)')
+    db.query("INSERT INTO audit_log (actor, action) VALUES ($1, $2)", user.username, "changed own password")
+    return response.success({ changed = true })
 end
 
 function M.setMyTiddlerGroups(path)

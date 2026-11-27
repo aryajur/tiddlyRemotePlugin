@@ -7,10 +7,10 @@ It is a port of the Node reference server in `../access-server/` - same API, sam
 The admin panel (`html/admin/`) is the same set of files as `../access-server/public/admin/`.
 On a server this folder is deployed as `backend/` (house deployment scripts, step 14).
 
-**Status:** step 12d - the complete API of the Node server (users mode): setup, login,
-tiddlers, search, My access, company groups and join requests, the admin API - and the
-admin panel. All step 09 test suites pass against it. Still to come: importing the Node
-JSON data and command-line tools (step 12e).
+**Status:** step 10a - the complete API of the Node server (users mode) plus hardening:
+a limit on failed logins, edit-conflict detection (tiddler "revision") and users changing
+their own password (`PUT /api/me/password`). All step 09 test suites pass against it,
+including the `hardening` suite (OpenResty only).
 
 ## One-time setup (development, WSL)
 
@@ -65,6 +65,8 @@ Over HTTP (project root): `node verify/openresty_check.js`, and the step 09 test
 | `SETUP_ALLOW_REMOTE` | `false` | first-admin setup only from this computer |
 | `UNGROUPED_POLICY` | `admin` | tiddlers without a group: `admin` or `everyone` |
 | `CORS_ORIGIN` | `*` | browser origin allowed to call the API |
+| `LOGIN_MAX_FAILURES` | `5` | wrong passwords for one username before it is locked |
+| `LOGIN_LOCK_SECONDS` | `900` | how long it stays locked (15 minutes); a restart of nginx or an admin resetting the password unlocks |
 | `DOMAIN` / `SUBDOMAIN` | `localhost` / `wiki` | log lines and the start-up banner |
 Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.conf`.
 
@@ -78,7 +80,8 @@ Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.co
 | `response.lua` | house + `response.array()` | envelope `{RESP "SUCCESS"/"ERROR", CODE, MSG, DATA, META}` |
 | `settings.lua` | new | defaults for the settings |
 | `request.lua`, `crypto.lua`, `db.lua` | port of the Node `lib/` | request body / title / query / token; PBKDF2 (lua-resty-openssl); PostgreSQL |
-| `auth.lua`, `sessions.lua`, `users.lua`, `acl.lua`, `storage.lua`, `requests.lua` | port of the Node `lib/` | login check per request; login tokens (table sessions); users and groups; the access rules; tiddlers; join requests |
+| `auth.lua`, `sessions.lua`, `users.lua`, `acl.lua`, `storage.lua`, `requests.lua` | port of the Node `lib/` | login check per request; login tokens (table sessions); users and groups; the access rules; tiddlers (with revisions); join requests |
+| `loginlimit.lua` | new (step 10a) | failed-login counts and locks (`lua_shared_dict login_attempts`) |
 | `controllers/tiddly/remote/controller.lua` | house shape | the route list |
 | `handlers/health.lua`, `session.lua`, `tiddlers.lua`, `search.lua`, `account.lua`, `groups.lua`, `admin.lua` | port of the Node handlers | /health; setup, login, logout, me; the tiddler API; search; My access; company groups + join requests; the admin API (every change also in the audit_log table) |
 | `models/postgresql/migrations.lua`, `config.lua`, `errorH.lua` | house (unchanged) | migration runner |

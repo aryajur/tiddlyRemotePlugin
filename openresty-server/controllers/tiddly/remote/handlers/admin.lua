@@ -39,6 +39,7 @@ local users = require("users")
 local storage = require("storage")
 local acl = require("acl")
 local requests = require("requests")
+local loginlimit = require("loginlimit")
 
 local M = {}
 
@@ -245,6 +246,8 @@ function M.updateUser(path)
 
     -- End their logins when access is taken away or the password is reset by someone else
     if disabled or (b.password ~= nil and not self) then sessions.destroyUser(name) end
+    -- A new password or enabling the account also lifts a login lock (step 10a)
+    if b.password ~= nil or b.disabled == false then loginlimit.clear(name) end
     audit('updated user "' .. name .. '": ' .. (#changes > 0 and table.concat(changes, ", ") or "no change"))
     return response.success({ user = users.publicUser(users.getUser(name)) })
 end

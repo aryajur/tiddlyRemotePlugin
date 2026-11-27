@@ -260,6 +260,27 @@
 		message('');
 		selectTab(storageGet(TAB_KEY) || 'users');
 		await reloadAll();
+		startRequestCheck();
+	}
+
+	// Every minute, while this tab is visible and logged in: are there new or handled join
+	// requests? Then everything is reloaded, so the "Join requests (n)" count stays current
+	// without pressing "Reload from server" (step 10a).
+	var requestCheckTimer = null;
+	function startRequestCheck() {
+		if (requestCheckTimer) return;
+		requestCheckTimer = setInterval(checkRequests, 60000);
+	}
+	async function checkRequests() {
+		if (!state.token || document.hidden || document.body.classList.contains('busy') || openDialog()) return;
+		try {
+			var pending = await api('GET', 'api/admin/group-requests?status=pending');
+			var shown = state.requests.filter(function(r) { return r.status === 'pending'; }).length;
+			if (pending.length !== shown) await reloadAll();
+		} catch (e) { /* not shown: the next check tries again */ }
+	}
+	function openDialog() {
+		return Array.prototype.some.call(document.querySelectorAll('dialog'), function(d) { return d.open; });
 	}
 
 	async function onSetup(ev) {

@@ -39,6 +39,7 @@ local M = {
 
     -- My access: what the logged-in user owns and can see; change groups of own tiddlers
     { uri = "^/api/me/access$",          handler = auth.required(request.dispatch({ GET = account.access })) },
+    { uri = "^/api/me/password$",        handler = auth.required(request.dispatch({ PUT = account.changePassword })) },
     { uri = "^/api/me/tiddler%-groups$", handler = auth.required(request.dispatch({ PUT = account.setMyTiddlerGroups })) },
 
     -- Company groups and join requests: see public groups, ask to join, withdraw

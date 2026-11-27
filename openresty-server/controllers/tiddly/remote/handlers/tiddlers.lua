@@ -4,6 +4,12 @@
 --   GET    /api/tiddlers          list   -> DATA: [ {title, modified, modifier, tags, groups, owner} ]  (only allowed ones)
 --   GET    /api/tiddlers/<title>  get    -> DATA: the tiddler (with groups, owner)
 --   PUT    /api/tiddlers/<title>  put    -> DATA: { success: true, tiddler }
+--
+-- Edit conflicts (step 10a): every tiddler has a "revision" (1 when stored, +1 on every
+-- save). A PUT that sends the revision it started from is refused with 409 if someone
+-- else saved in between - DATA: { conflict: true, revision, modified, modifier } - so
+-- nobody overwrites another person's changes without knowing. A PUT without "revision"
+-- (older plugins) saves as before (the last save wins).
 --   DELETE /api/tiddlers/<title>  remove -> DATA: { success: true }
 --
 -- Every rule comes from acl.lua. A tiddler the user may not access is answered exactly
@@ -44,6 +50,7 @@ function M.list(path)
                 tags = t.tags,
                 groups = response.array(acl.visibleGroups(user, acl.tiddlerGroups(t), defs)),
                 owner = ownerValue(t),
+                revision = t.revision,
             }
         end
     end
@@ -84,6 +91,9 @@ function M.put(path)
     local requestedGroups = request.isArray(tiddler.groups) and tiddler.groups or nil
     tiddler.groups = nil
     tiddler.owner = nil
+    -- The revision the editor started from (optional; for edit-conflict detection)
+    local expectedRevision = tonumber(tiddler.revision)
+    tiddler.revision = nil
 
     local groups, owner
     local existing = storage.get(title)
@@ -127,8 +137,18 @@ function M.put(path)
         tiddler.modifier = "RemoteStorage"
     end
 
-    storage.put(tiddler, groups, owner)
+    local revision, current = storage.put(tiddler, groups, owner, existing and expectedRevision or nil)
+    if not revision then
+        return response.sendResponse(409, {
+            conflict = true,
+            revision = tonumber(current.revision),
+            modified = current.modified,
+            modifier = current.modifier,
+        }, nil, "This tiddler was changed by " .. tostring(current.modifier or "someone else") ..
+            " since you opened it (now revision " .. tostring(current.revision) .. "). Reload it before saving, or your changes would overwrite theirs.")
+    end
 
+    tiddler.revision = revision
     tiddler.owner = owner or cjson.null
     tiddler.groups = response.array(acl.visibleGroups(user, groups, users.groupDefs()))
     return response.success({ success = true, tiddler = tiddler })

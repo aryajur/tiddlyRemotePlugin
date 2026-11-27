@@ -30,7 +30,8 @@ const SUITES = [
 	require('./suites/ownership'),
 	require('./suites/admin'),
 	require('./suites/requests'),
-	require('./suites/panel')
+	require('./suites/panel'),
+	require('./suites/hardening')   // step 10a: OpenResty only (skipped on the Node server)
 ];
 
 function parseArgs(argv) {

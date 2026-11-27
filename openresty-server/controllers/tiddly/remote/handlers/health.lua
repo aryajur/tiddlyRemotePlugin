@@ -8,6 +8,8 @@
 --   setupRequired   true while no user exists yet (the admin panel then shows its
 --                   "create the first administrator" screen); false otherwise
 --   ungroupedPolicy who sees tiddlers without a group ("admin" / "everyone")
+--   features        what this server offers beyond the Node server (step 10a):
+--                   loginLimit, revisions (edit-conflict detection), passwordChange
 -- The Node server's dataDir has no counterpart here (the data is in PostgreSQL).
 
 local response = require("response")
@@ -30,6 +32,8 @@ function M.handle(path)
         database = database,
         setupRequired = setupRequired,
         ungroupedPolicy = settings.get("UNGROUPED_POLICY"),
+        features = response.array({ "loginLimit", "revisions", "passwordChange" }),
+        loginMaxFailures = tonumber(settings.get("LOGIN_MAX_FAILURES")) or 5,
     })
 end
 

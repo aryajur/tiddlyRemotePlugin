@@ -17,6 +17,8 @@ M.DEFAULTS = {
     SETUP_ALLOW_REMOTE = "false",     -- "true" = first-admin setup also from other computers
     UNGROUPED_POLICY = "admin",       -- tiddlers with no group: "admin" (admins only) or "everyone"
     CORS_ORIGIN = "*",                -- browser origin allowed to call the API
+    LOGIN_MAX_FAILURES = "5",         -- wrong passwords for one username before it is locked
+    LOGIN_LOCK_SECONDS = "900",       -- how long (and within which time) - 15 minutes
     SUBDOMAIN = "wiki",               -- only used in log lines
     DOMAIN = "localhost",
     DB_HOST = "127.0.0.1",

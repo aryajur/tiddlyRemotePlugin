@@ -4,7 +4,10 @@
 --     storage.validTitle(title)    -> true / false
 --     storage.get(title)           -> the tiddler (all its properties + groups + owner) or nil
 --     storage.listAll(withText)    -> every tiddler, ordered by title (text only if asked)
---     storage.put(tiddler, groups, owner) -> stores it (insert or update, in one transaction)
+--     storage.put(tiddler, groups, owner, expectedRevision)
+--                                  -> new revision, or nil + the current tiddler row when
+--                                     expectedRevision was given and the stored one differs
+--                                     (someone else saved in between - step 10a)
 --     storage.setGroups(title, groups) / storage.setOwner(title, owner)   (admin, My access)
 --     storage.remove(title)        -> true if deleted, false if it did not exist
 --
@@ -27,7 +30,7 @@ function M.validTitle(title)
 end
 
 local COLUMNS = [[
-SELECT t.title, t.text, t.tags, t.fields, t.created, t.modified, t.modifier, t.extra, t.owner,
+SELECT t.title, t.text, t.tags, t.fields, t.created, t.modified, t.modifier, t.extra, t.owner, t.revision,
        COALESCE((SELECT json_agg(g.group_name ORDER BY g.position, g.group_name)
                  FROM tiddler_groups g WHERE g.title = t.title), '[]'::json) AS groups
 ]]
@@ -47,6 +50,7 @@ local function toTiddler(row, withText)
         for k, v in pairs(row.extra) do t[k] = v end
     end
     t.owner = row.owner                       -- nil = no owner
+    t.revision = tonumber(row.revision)       -- 1 when stored, +1 on every save of the content
     t.groups = response.array(type(row.groups) == "table" and row.groups or {})
     return t
 end
@@ -69,7 +73,7 @@ end
 local function split(tiddler)
     local c = { extra = {} }
     for k, v in pairs(tiddler) do
-        if k == "title" or k == "groups" or k == "owner" then
+        if k == "title" or k == "groups" or k == "owner" or k == "revision" then
             -- set by the server
         elseif k == "text" and type(v) == "string" then c.text = v
         elseif k == "tags" and request.isArray(v) then c.tags = v
@@ -83,9 +87,19 @@ end
 
 -- Store the tiddler with these groups (ordered list) and owner (username or nil).
 -- One transaction: the tiddler and its groups change together or not at all.
-function M.put(tiddler, groups, owner)
+function M.put(tiddler, groups, owner, expectedRevision)
     local c = split(tiddler)
+    local newRevision, conflict
     local ok, err = db.transaction(function(q)
+        if expectedRevision ~= nil then
+            -- Lock the row, then compare: nobody can save in between (edit-conflict detection)
+            local cur, ce = q("SELECT revision, modified, modifier FROM tiddlers WHERE title = $1 FOR UPDATE", tiddler.title)
+            if not cur then error(ce, 0) end
+            if cur[1] and tonumber(cur[1].revision) ~= expectedRevision then
+                conflict = cur[1]
+                return false
+            end
+        end
         local r, e = q([[
 INSERT INTO tiddlers (title, text, tags, fields, created, modified, modifier, extra, owner)
 VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6, $7, $8::jsonb, $9)
@@ -93,7 +107,8 @@ ON CONFLICT (title) DO UPDATE SET
     text = EXCLUDED.text, tags = EXCLUDED.tags, fields = EXCLUDED.fields,
     created = EXCLUDED.created, modified = EXCLUDED.modified, modifier = EXCLUDED.modifier,
     extra = EXCLUDED.extra, owner = EXCLUDED.owner,
-    revision = tiddlers.revision + 1, updated_at = now()]],
+    revision = tiddlers.revision + 1, updated_at = now()
+RETURNING revision]],
             tiddler.title, c.text or "",
             cjson.encode(c.tags or response.array({})),
             next(c.fields or {}) and cjson.encode(c.fields) or "{}",
@@ -101,6 +116,7 @@ ON CONFLICT (title) DO UPDATE SET
             next(c.extra) and cjson.encode(c.extra) or "{}",
             owner)
         if not r then error(e, 0) end
+        newRevision = tonumber(r[1] and r[1].revision)
         r, e = q("DELETE FROM tiddler_groups WHERE title = $1", tiddler.title)
         if not r then error(e, 0) end
         if #groups > 0 then
@@ -111,8 +127,9 @@ ON CONFLICT (title) DO UPDATE SET
         end
         return true
     end)
+    if conflict then return nil, conflict end
     if not ok then error("database: " .. tostring(err), 0) end
-    return true
+    return newRevision
 end
 
 -- Only the groups of a tiddler (the text and its revision stay as they are)
