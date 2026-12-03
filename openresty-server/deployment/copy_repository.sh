@@ -5,6 +5,9 @@
 #
 #     deployment/copy_repository.sh               copy + production nginx.conf
 #     deployment/copy_repository.sh --keep-nginx  copy, keep the installed nginx.conf as it is
+#     deployment/copy_repository.sh --config-only no copy: only rewrite the installed nginx.conf
+#                                                 from .env (after changing NGINX_LISTEN; then
+#                                                 restart the server)
 #
 # Environment: TIDDLY_ROOT = install folder (default ~/tiddlyWiki); the server goes to
 # $TIDDLY_ROOT/backend.
@@ -22,10 +25,12 @@
 #   error_log    level info (development: debug)
 
 KEEP_NGINX=false
+CONFIG_ONLY=false
 for a in "$@"; do
     case "$a" in
         --keep-nginx) KEEP_NGINX=true ;;
-        *) echo "Unknown option: $a"; echo "Usage: $0 [--keep-nginx]"; exit 1 ;;
+        --config-only) CONFIG_ONLY=true ;;
+        *) echo "Unknown option: $a"; echo "Usage: $0 [--keep-nginx | --config-only]"; exit 1 ;;
     esac
 done
 
@@ -46,7 +51,11 @@ if [ "$EUID" -eq 0 ]; then
     log_error "Do not run this as root: the files must belong to the user that runs the server."
     exit 1
 fi
-if [ "$SOURCE_ROOT" = "$TARGET_BACKEND" ]; then
+if $CONFIG_ONLY && $KEEP_NGINX; then
+    log_error "--config-only and --keep-nginx exclude each other"
+    exit 1
+fi
+if ! $CONFIG_ONLY && [ "$SOURCE_ROOT" = "$TARGET_BACKEND" ]; then
     log_error "Source and install folder are the same ($SOURCE_ROOT). Run the scripts from the"
     log_error "copied source folder (e.g. ~/tiddlyWiki-src/openresty-server), not from backend/."
     exit 1
@@ -97,6 +106,10 @@ fi
 #############################################################################
 # Copy
 #############################################################################
+if $CONFIG_ONLY; then
+    [ -f "$TARGET_BACKEND/conf/nginx.conf" ] || { log_error "No installed $TARGET_BACKEND/conf/nginx.conf"; exit 1; }
+    log_info "--config-only: no files copied, only nginx.conf is rewritten"
+else
 log_info "Copying the server: $SOURCE_ROOT -> $TARGET_BACKEND"
 mkdir -p "$TARGET_BACKEND"
 EXCLUDES=(--exclude='.git' --exclude='/.env' --exclude='/logs/' --exclude='/*_temp/')
@@ -116,6 +129,7 @@ find "$TARGET_BACKEND" -type f \( -name '*.sh' -o -name '*.lua' -o -name '*.conf
 find "$TARGET_BACKEND" -name '*.sh' -type f -exec chmod +x {} +
 mkdir -p "$TARGET_BACKEND/logs"
 log_success "Files copied"
+fi
 
 if $KEEP_NGINX; then
     exit 0

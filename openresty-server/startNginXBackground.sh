@@ -14,6 +14,24 @@ if [ -f logs/nginx.pid ] && ps -p "$(cat logs/nginx.pid)" -o comm= 2>/dev/null |
 fi
 
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') start ===" >> logs/nginx_start.log
+
+# nginx cannot start if an address it should listen on does not exist yet. At boot the
+# Tailscale address (NGINX_LISTEN, step 14b) appears only once Tailscale has connected,
+# which can be after cron starts this script - so wait for it (at most 2 minutes).
+LISTEN=""
+[ -f .env ] && LISTEN="$(sed -n 's/\r$//; s/^NGINX_LISTEN=//p' .env | tail -1 | tr -d '"'"'" | tr ',' ' ')"
+for addr in $LISTEN; do
+    host="${addr%:*}"
+    case "$host" in 127.*|\[*) continue ;; esac
+    for i in $(seq 1 120); do
+        ip -o -4 addr show 2>/dev/null | grep -q " inet $host/" && break
+        [ "$i" -eq 1 ] && echo "Waiting for the address $host (Tailscale) to appear ..." | tee -a logs/nginx_start.log
+        sleep 1
+    done
+    if ! ip -o -4 addr show 2>/dev/null | grep -q " inet $host/"; then
+        echo "WARNING: address $host still missing after 2 minutes - is Tailscale connected? (tailscale status)" | tee -a logs/nginx_start.log
+    fi
+done
 nohup "$SCRIPT_DIR/startNginX.sh" >> logs/nginx_start.log 2>&1 &
 
 # nginx writes its PID file once it runs; give it a few seconds

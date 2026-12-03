@@ -15,6 +15,8 @@ including the `hardening` suite (OpenResty only).
 Step 14a: deployment scripts (`deployment/`), background start, nightly database backup,
 and `tools/admin_password.sh` (set a password / create an administrator from the server
 console). All tests also pass with `lua_code_cache on`, as the deployment sets it.
+Step 14b: access through Tailscale (`deployment/setup_tailscale.sh`, part 10 of
+`deploy_server.sh`); the deployment guide covers the GitHub-zip and the tar method.
 
 ## One-time setup (development, WSL)
 
@@ -81,7 +83,7 @@ Over HTTP (project root): `node verify/openresty_check.js`, and the step 09 test
 | `LOGIN_MAX_FAILURES` | `5` | wrong passwords for one username before it is locked |
 | `LOGIN_LOCK_SECONDS` | `900` | how long it stays locked (15 minutes); a restart of nginx or an admin resetting the password unlocks |
 | `DOMAIN` / `SUBDOMAIN` | `localhost` / `wiki` | log lines, the start-up banner; on the server also `server_name` |
-| `NGINX_LISTEN` | `127.0.0.1:8080` | server only: listen addresses written into nginx.conf by `deployment/copy_repository.sh` (commas between several) |
+| `NGINX_LISTEN` | `127.0.0.1:8080` | server only: listen addresses written into nginx.conf by `deployment/copy_repository.sh` (commas between several; `setup_tailscale.sh` adds the Tailscale address) |
 | `BACKUP_KEEP_DAYS` | `14` | server only: days `tools/backup_db.sh` keeps backups |
 Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.conf`.
 
@@ -104,8 +106,8 @@ Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.co
 | `models/postgresql/migrate.sh`, `tools/run.sh` | new | run them with .env loaded |
 | `tools/crypto_check.lua`, `db_check.lua`, `acl_check.lua` | new | checks without HTTP |
 | `startNginX.sh`, `stopNginX.sh`, `restartNginX.sh` | house (+ "already running" check) | start / stop / reload |
-| `startNginXBackground.sh` | new (step 14a) | start in the background (server, cron at boot) |
+| `startNginXBackground.sh` | new (step 14a/14b) | start in the background (server, cron at boot); waits for the Tailscale address |
 | `tools/admin_password.sh` + `.lua`, `tools/backup_db.sh` | new (step 14a) | password / administrator from the console; database backup |
-| `deployment/` | house deployment, adapted (step 14a) | `deploy_server.sh`, `update_server.sh`, `copy_repository.sh`, `install_openresty.sh`, `install_crontab.sh`, `logrotate-tiddlywiki.conf`, README |
+| `deployment/` | house deployment, adapted (step 14a) | `deploy_server.sh`, `update_server.sh`, `setup_tailscale.sh`, `copy_repository.sh`, `install_openresty.sh`, `install_crontab.sh`, `logrotate-tiddlywiki.conf`, README |
 | `config/crontab.conf` | house layout | start at boot, nightly backup (added to the user's crontab) |
 | `html/admin/` | copy of `access-server/public/admin/` | admin panel |
