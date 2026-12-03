@@ -48,6 +48,12 @@ echo "Logs:               $(pwd)/logs/error.log"
 
 mkdir -p logs
 
+# Already running (e.g. started at boot)? Then do not start a second one.
+if [ -f logs/nginx.pid ] && ps -p "$(cat logs/nginx.pid)" -o comm= 2>/dev/null | grep -q nginx; then
+    echo "Already running (PID $(cat logs/nginx.pid)). Stop it first with ./stopNginX.sh"
+    exit 0
+fi
+
 # Start nginx with the project-rooted config so $prefix in nginx.conf resolves to
 # this folder (pwd). -e: write early start-up messages to our log, not the default one.
 nginx -p `pwd`/ -c conf/nginx.conf -e logs/error.log

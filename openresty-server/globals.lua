@@ -6,5 +6,5 @@
 -- a clear version boundary.
 
 return {
-    _VERSION = "00.2026.11.24",
+    _VERSION = "00.2026.12.02",
 }

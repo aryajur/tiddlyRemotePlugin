@@ -5,12 +5,16 @@ built in the **house structure** of MuhoortLLM / MuhoortService (same `root.lua`
 `env_helper.lua`, `log_helper.lua`, `response.lua`, `.env` + `startNginX.sh`, migrations).
 It is a port of the Node reference server in `../access-server/` - same API, same rules.
 The admin panel (`html/admin/`) is the same set of files as `../access-server/public/admin/`.
-On a server this folder is deployed as `backend/` (house deployment scripts, step 14).
+On a server this folder is deployed as `backend/` by the house-style scripts in
+`deployment/` - see **[deployment/README.md](deployment/README.md)**.
 
 **Status:** step 10a - the complete API of the Node server (users mode) plus hardening:
 a limit on failed logins, edit-conflict detection (tiddler "revision") and users changing
 their own password (`PUT /api/me/password`). All step 09 test suites pass against it,
 including the `hardening` suite (OpenResty only).
+Step 14a: deployment scripts (`deployment/`), background start, nightly database backup,
+and `tools/admin_password.sh` (set a password / create an administrator from the server
+console). All tests also pass with `lua_code_cache on`, as the deployment sets it.
 
 ## One-time setup (development, WSL)
 
@@ -29,8 +33,10 @@ including the `hardening` suite (OpenResty only).
 ./restartNginX.sh     # reload nginx.conf (a changed .env needs stop + start)
 tail -f logs/error.log
 ```
-`lua_code_cache` is off (as in the house nginx.conf): a saved `.lua` file applies with the
-next request. "lua_code_cache is off" and "the user directive ... ignored" are expected.
+`lua_code_cache` is off in development (as in the house nginx.conf): a saved `.lua` file
+applies with the next request. The deployment switches it on (faster; a changed `.lua` file
+then needs a restart).
+`./startNginXBackground.sh` starts it in the background instead (used on the server). "lua_code_cache is off" and "the user directive ... ignored" are expected.
 
 ## Migrations (house migrations.lua)
 
@@ -51,6 +57,13 @@ tools/run.sh tools/crypto_check.lua ../tmp/access-users/users.json admin admin-p
 tools/run.sh tools/db_check.lua                         # tables, rules, db.lua (rolled back)
 tools/run.sh tools/acl_check.lua                        # the access rules (no database needed)
 ```
+
+## Server-console tools
+
+```bash
+tools/admin_password.sh <username> [--admin]   # set a password (asked, hidden) / create an administrator
+tools/backup_db.sh                             # database backup -> ../backups (nightly by cron on the server)
+```
 Over HTTP (project root): `node verify/openresty_check.js`, and the step 09 tests:
 `node access-server/tests/run.js --url http://localhost:8080` (all suites).
 
@@ -67,7 +80,9 @@ Over HTTP (project root): `node verify/openresty_check.js`, and the step 09 test
 | `CORS_ORIGIN` | `*` | browser origin allowed to call the API |
 | `LOGIN_MAX_FAILURES` | `5` | wrong passwords for one username before it is locked |
 | `LOGIN_LOCK_SECONDS` | `900` | how long it stays locked (15 minutes); a restart of nginx or an admin resetting the password unlocks |
-| `DOMAIN` / `SUBDOMAIN` | `localhost` / `wiki` | log lines and the start-up banner |
+| `DOMAIN` / `SUBDOMAIN` | `localhost` / `wiki` | log lines, the start-up banner; on the server also `server_name` |
+| `NGINX_LISTEN` | `127.0.0.1:8080` | server only: listen addresses written into nginx.conf by `deployment/copy_repository.sh` (commas between several) |
+| `BACKUP_KEEP_DAYS` | `14` | server only: days `tools/backup_db.sh` keeps backups |
 Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.conf`.
 
 ## Files
@@ -88,5 +103,9 @@ Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.co
 | `models/postgresql/tiddly/remote/migrationList.lua` | new, house format | the tables |
 | `models/postgresql/migrate.sh`, `tools/run.sh` | new | run them with .env loaded |
 | `tools/crypto_check.lua`, `db_check.lua`, `acl_check.lua` | new | checks without HTTP |
-| `startNginX.sh`, `stopNginX.sh`, `restartNginX.sh` | house | start / stop / reload |
+| `startNginX.sh`, `stopNginX.sh`, `restartNginX.sh` | house (+ "already running" check) | start / stop / reload |
+| `startNginXBackground.sh` | new (step 14a) | start in the background (server, cron at boot) |
+| `tools/admin_password.sh` + `.lua`, `tools/backup_db.sh` | new (step 14a) | password / administrator from the console; database backup |
+| `deployment/` | house deployment, adapted (step 14a) | `deploy_server.sh`, `update_server.sh`, `copy_repository.sh`, `install_openresty.sh`, `install_crontab.sh`, `logrotate-tiddlywiki.conf`, README |
+| `config/crontab.conf` | house layout | start at boot, nightly backup (added to the user's crontab) |
 | `html/admin/` | copy of `access-server/public/admin/` | admin panel |
