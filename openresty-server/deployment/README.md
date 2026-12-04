@@ -126,8 +126,9 @@ bash $SRC/deployment/setup_tailscale.sh
   tailnet (e.g. another service), that connection is used as it is.
 - adds the Tailscale address to `NGINX_LISTEN` in `~/tiddlyWiki/backend/.env`
   (e.g. `127.0.0.1:8080,100.101.102.103:8080`), rewrites nginx.conf, restarts, checks.
-- prints the **Server URL for the users**, e.g. `http://internal.<your-tailnet>.ts.net:8080`
-  (recommended) or `http://100.101.102.103:8080`.
+- writes the users' address into `PUBLIC_SERVER_URL` in `.env`, e.g.
+  `http://internal.<your-tailnet>.ts.net:8080` (an address you set there by hand is kept).
+- prints the **link for the users**: that address + `/wiki/` (the download page, section 3a).
 
 **Then, once, in the Tailscale admin console** (Machines -> the server -> `...`):
 **Disable key expiry.** Otherwise the server leaves the tailnet after about 6 months and
@@ -136,8 +137,8 @@ nobody can reach the wiki until someone logs it in again.
 **Each user's PC:**
 1. Install Tailscale (https://tailscale.com/download), log in to the company tailnet
    (accept the invitation).
-2. In the wiki: My account (or backstage -> remote storage) -> Server URL = the address
-   printed above -> Save -> log in with the wiki username/password from the administrator.
+2. Open the link from the administrator (`.../wiki/`) -> **Download the wiki** -> save the
+   file, open it in Chrome/Edge, log in with the wiki username/password (section 3a).
 3. Administrators: the admin panel is the same address + `/admin`.
 
 **Optional - limit who in the tailnet may reach the wiki:** by default every tailnet
@@ -150,6 +151,50 @@ controls (ACLs) in the admin console, e.g. allow a group `group:wiki-users` to r
 ssh -L 8080:127.0.0.1:8080 <user>@internal.muhoort.com
 ```
 then `http://localhost:8080/admin` on your PC (keep the SSH window open).
+
+## 3a. The wiki file for users (`/wiki/`)
+
+The server hands out a ready-made wiki file, so users install nothing but Tailscale:
+
+| Address | What it is |
+|---|---|
+| `<server>/wiki/` | download page with short instructions (`html/wiki/index.html`) |
+| `<server>/wiki/download` | the wiki file `TeamWiki.html`, built at every download |
+| `<server>/wiki/zzz_RemoteStoragePlugin.js` | the current plugin, to update existing wikis |
+
+The downloaded file = `html/wiki/base.html` (empty TiddlyWiki Classic 2.10 with
+ContinuousSavingPlugin and SearchOptionsPlugin) + the current plugin + the tiddler
+`RemoteStorageServerUrl` holding the server address + the starter tiddlers in
+`html/wiki/tiddlers/*.tid` (Welcome, SiteTitle, ...; `%%SERVER_URL%%` in them becomes the
+address). The plugin (1.16+) takes the Server URL from that tiddler, so users never type
+it. No login is needed for `/wiki/`: the file holds no secrets, and only tailnet members
+reach the server at all.
+
+**What to send the users** (mail or chat), once they are in the tailnet:
+```
+Wiki: http://internal.<your-tailnet>.ts.net:8080/wiki/
+Your username: anna     First password: <...>  (change it after the first login)
+```
+
+**Which address is built in:** `PUBLIC_SERVER_URL` in `.env` (set by `setup_tailscale.sh`);
+if it is empty, the address the browser used to download. So, without `PUBLIC_SERVER_URL`,
+a file downloaded through the SSH tunnel would contain `http://localhost:8080` - do not
+hand that file out.
+
+**Changing things:**
+- Welcome text, wiki title: edit `html/wiki/tiddlers/*.tid` in the repository (format:
+  `title: X`, optional `tags: a b`, an empty line, then the text); takes effect with the
+  next update (section 5), no restart needed for the files themselves.
+- File name: `WIKI_FILE_NAME` in `.env` (stop + start).
+- TiddlyWiki core or helper plugins: make a new base (WSL or the server, inside `openresty-server`):
+  `resty tools/make_wiki_base.lua <a wiki file> html/wiki/base.html --keep ContinuousSavingPlugin,SearchOptionsPlugin`
+
+**A new plugin version:** the repository's `html/wiki/zzz_RemoteStoragePlugin.js` must be
+the same as the top-level `zzz_RemoteStoragePlugin.js` - copy it there whenever the plugin
+changes, before pushing. After the update (section 5), new downloads contain it; existing
+users update their own wiki as the download page explains (copy the plugin text into
+their tiddler `zzz_RemoteStoragePlugin`, save, reload). They must NOT download a new file
+for that: their own tiddlers live in their file.
 
 ## 4. Daily operation (on the server, `cd ~/tiddlyWiki/backend`)
 
@@ -195,9 +240,11 @@ it (section 4; the update printed the file name).
 
 On the new server: section 1 + 2 (and 3). Then copy the latest backup from the old server
 (`scp ~/tiddlyWiki/backups/<file>.dump <user>@<new server>:~/`) and restore it on the new
-one as in section 4, with `~/<file>.dump` as the file. Users change their Server URL
-(or keep it, if the new server gets the old Tailscale name - remove the old machine in the
-Tailscale admin console first).
+one as in section 4, with `~/<file>.dump` as the file. Easiest: give the new server the
+old Tailscale name (remove the old machine in the Tailscale admin console first) - then
+nothing changes for the users. Otherwise each user changes the Server URL once (My account
+or backstage -> remote storage -> Save): plugin 1.16 then also rewrites the address built
+into their wiki file (they save the wiki afterwards).
 
 ## 8. Settings that matter on the server (`~/tiddlyWiki/backend/.env`)
 
@@ -206,6 +253,8 @@ Tailscale admin console first).
 | `NGINX_LISTEN` | where nginx listens, ADDRESS:PORT separated by COMMAS: `127.0.0.1:8080` and, with Tailscale, `100.x.y.z:8080`. A bare port or `0.0.0.0` is refused. After a change: `bash $SRC/deployment/copy_repository.sh --config-only`, then `./stopNginX.sh` and `./startNginXBackground.sh` |
 | `DB_*` | the database login written by deploy_server.sh |
 | `BACKUP_KEEP_DAYS` | days the nightly backups are kept |
+| `PUBLIC_SERVER_URL` | address built into downloaded wikis (section 3a); written by `setup_tailscale.sh` |
+| `WIKI_FILE_NAME` | file name of the downloaded wiki (default `TeamWiki.html`) |
 | everything else | as in development (see the server README) |
 
 A changed `.env` needs stop + start (a reload does not re-read it).

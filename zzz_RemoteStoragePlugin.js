@@ -1,7 +1,7 @@
 /***
 |Name|zzz_RemoteStoragePlugin|
 |Description|Store tiddlers on a remote server instead of in the HTML file (loads after other plugins)|
-|Version|1.15.1|
+|Version|1.16.0|
 |Author|Assistant|
 |~CoreVersion|2.6.6|
 |Type|plugin|
@@ -9,7 +9,7 @@
 !!!!!Code
 ***/
 //{{{
-version.extensions.RemoteStoragePlugin = { major: 1, minor: 15, revision: 1, date: new Date(2026, 10, 28) };
+version.extensions.RemoteStoragePlugin = { major: 1, minor: 16, revision: 0, date: new Date(2026, 11, 3) };
 
 (function($) {
 
@@ -579,6 +579,12 @@ config.commands.remoteStorage = {
 	handler: function(event, src, title) {
 		var tiddler = store.fetchTiddler(title);
 		if(!tiddler) return false;
+
+		// The built-in server address (step 14c) belongs to this wiki file, never to the server
+		if(title === config.extensions.RemoteStorage.BUILT_IN_URL_TIDDLER) {
+			displayMessage('"' + title + '" holds the server address of this wiki file and stays local');
+			return false;
+		}
 
 		var isRemote = tiddler.isRemote();
 
@@ -2099,6 +2105,10 @@ config.macros.remoteStorage = {
 		urlInput.value = config.extensions.RemoteStorage.serverUrl;
 		urlInput.style.width = '300px';
 		createTiddlyElement(form, 'br');
+		if(rs.builtInServerUrl()) {
+			createTiddlyElement(form, 'div', null, 'remoteStorageHint',
+				'This address is built into this wiki file (tiddler ' + rs.BUILT_IN_URL_TIDDLER + ').');
+		}
 
 		// API Key
 		createTiddlyElement(form, 'label', null, null, 'API Key (optional): ');
@@ -2146,6 +2156,14 @@ config.macros.remoteStorage = {
 				displayMessage('Server URL changed: you were logged out of ' + oldUrl);
 			}
 			config.extensions.RemoteStorage.serverUrl = urlInput.value;
+			// A wiki with a built-in address keeps the new one in the file too (step 14c):
+			// otherwise the old address would come back with the next reload
+			var builtInTiddler = store.fetchTiddler(rs.BUILT_IN_URL_TIDDLER);
+			if(builtInTiddler && rs.builtInServerUrl() !== urlInput.value.replace(/\/+$/, '')) {
+				store.saveTiddler(builtInTiddler.title, builtInTiddler.title, urlInput.value,
+					config.options.txtUserName, new Date(), builtInTiddler.tags, merge({}, builtInTiddler.fields));
+				displayMessage('The server address built into this wiki file was changed too - save the wiki');
+			}
 			config.extensions.RemoteStorage.apiKey = keyInput.value;
 			config.extensions.RemoteStorage.autoSync = autoSyncCheck.checked;
 			config.extensions.RemoteStorage.lazyLoading = lazyCheck.checked;
@@ -2251,6 +2269,28 @@ if(window.localStorage) {
 	var lastUser = localStorage.getItem('RemoteStorage.lastUser');
 	if(lastUser) config.extensions.RemoteStorage.lastUser = lastUser;
 }
+
+// Ready-made wiki for users (step 14c): the server address can be built into the wiki file
+// as the tiddler "RemoteStorageServerUrl" (its text = the address, e.g.
+// http://internal.example.ts.net:8080). It wins over the address remembered by the browser,
+// because every local wiki file shares that one browser storage - so this file always
+// talks to its own server, and users never have to type the address.
+config.extensions.RemoteStorage.BUILT_IN_URL_TIDDLER = 'RemoteStorageServerUrl';
+config.extensions.RemoteStorage.builtInServerUrl = function() {
+	var t = store.fetchTiddler(this.BUILT_IN_URL_TIDDLER);
+	if(!t || !t.text) return '';
+	var url = String(t.text).split('\n')[0].replace(/^\s+|\s+$/g, '').replace(/\/+$/, '');
+	return /^https?:\/\/[^\s\/?#]+(\/[^\s?#]*)?$/.test(url) ? url : '';
+};
+(function() {
+	var rs = config.extensions.RemoteStorage;
+	var builtIn = rs.builtInServerUrl();
+	if(!builtIn || builtIn === rs.serverUrl) return;
+	// A login remembered by the browser belongs to the address remembered there
+	if(rs.authToken) rs.clearSession();
+	rs.serverUrl = builtIn;
+	if(window.localStorage) localStorage.setItem('RemoteStorage.serverUrl', builtIn);
+})();
 
 // Add to backstage
 config.backstageTasks.push('remoteStorage');

@@ -77,7 +77,8 @@ fi
 
 TS_IP="$(tailscale ip -4 2>/dev/null | head -1)"
 [[ "$TS_IP" =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Could not read the Tailscale IPv4 address (tailscale ip -4 gave '$TS_IP')"
-TS_DNS="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null)"
+# The server's Tailscale name (MagicDNS), read with OpenResty's Lua (resty + cjson)
+TS_DNS="$(tailscale status --json 2>/dev/null | PATH="/usr/local/openresty/bin:$PATH" resty -e 'local j = require("cjson.safe").decode(io.read("*a")); local n = j and j.Self and j.Self.DNSName; if type(n) == "string" then io.write((n:gsub("%.$", ""))) end' 2>/dev/null)"
 log_success "Tailscale address: $TS_IP${TS_DNS:+  (name: $TS_DNS)}"
 
 #############################################################################
@@ -102,6 +103,24 @@ else
     chmod 600 "$ENV_FILE"
     log_success "NGINX_LISTEN: $CURRENT -> $NEW (old .env kept as .env.before-tailscale)"
 fi
+# The address built into the users' downloaded wikis (/wiki/, step 14c). Set it unless an
+# administrator put in an own address (anything that is not a Tailscale one).
+USER_URL="http://${TS_DNS:-$TS_IP}:$PORT"
+OLD_URL="$(sed -n 's/\r$//; s/^PUBLIC_SERVER_URL=//p' "$ENV_FILE" | tail -1 | tr -d '"'"'")"
+if [ -z "$OLD_URL" ] || [[ "$OLD_URL" == *.ts.net* ]] || [[ "$OLD_URL" == *//100.* ]]; then
+    if [ "$OLD_URL" != "$USER_URL" ]; then
+        if grep -q '^PUBLIC_SERVER_URL=' "$ENV_FILE"; then
+            sed -i "s|^PUBLIC_SERVER_URL=.*|PUBLIC_SERVER_URL=$USER_URL|" "$ENV_FILE"
+        else
+            echo "PUBLIC_SERVER_URL=$USER_URL" >> "$ENV_FILE"
+        fi
+        chmod 600 "$ENV_FILE"
+    fi
+    log_success "Address built into downloaded wikis: $USER_URL (PUBLIC_SERVER_URL)"
+else
+    log_info "PUBLIC_SERVER_URL kept as set by hand: $OLD_URL"
+    USER_URL="$OLD_URL"
+fi
 bash "$SCRIPT_DIR/copy_repository.sh" --config-only || die "nginx.conf could not be updated"
 
 #############################################################################
@@ -120,10 +139,10 @@ echo
 echo "=================================================================="
 echo "  TAILSCALE ACCESS READY"
 echo "=================================================================="
-echo "Server URL for the users (wiki: backstage -> remote storage, or My account):"
-[ -n "$TS_DNS" ] && echo "    http://$TS_DNS:$PORT        (recommended: stays the same)"
-echo "    http://$TS_IP:$PORT        (works too)"
-echo "Admin panel:  the same address + /admin"
+echo "Send the users this link (after they joined the tailnet):"
+echo "    $USER_URL/wiki/        -> 'Download the wiki' (the server address is built in)"
+echo "Admin panel:  $USER_URL/admin"
+echo "(The wiki also works with http://$TS_IP:$PORT as Server URL.)"
 echo
 echo "Each user's PC: install Tailscale (tailscale.com/download) and log in to the SAME"
 echo "tailnet (invite them in the Tailscale admin console). Without Tailscale the wiki"

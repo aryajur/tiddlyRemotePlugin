@@ -85,6 +85,8 @@ Over HTTP (project root): `node verify/openresty_check.js`, and the step 09 test
 | `DOMAIN` / `SUBDOMAIN` | `localhost` / `wiki` | log lines, the start-up banner; on the server also `server_name` |
 | `NGINX_LISTEN` | `127.0.0.1:8080` | server only: listen addresses written into nginx.conf by `deployment/copy_repository.sh` (commas between several; `setup_tailscale.sh` adds the Tailscale address) |
 | `BACKUP_KEEP_DAYS` | `14` | server only: days `tools/backup_db.sh` keeps backups |
+| `PUBLIC_SERVER_URL` | (empty) | address built into the downloaded wiki (`/wiki/download`); empty = the address used to download. `setup_tailscale.sh` writes the Tailscale address |
+| `WIKI_FILE_NAME` | `TeamWiki.html` | file name of the downloaded wiki |
 Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.conf`.
 
 ## Files
@@ -111,3 +113,6 @@ Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.co
 | `deployment/` | house deployment, adapted (step 14a) | `deploy_server.sh`, `update_server.sh`, `setup_tailscale.sh`, `copy_repository.sh`, `install_openresty.sh`, `install_crontab.sh`, `logrotate-tiddlywiki.conf`, README |
 | `config/crontab.conf` | house layout | start at boot, nightly backup (added to the user's crontab) |
 | `html/admin/` | copy of `access-server/public/admin/` | admin panel |
+| `html/wiki/` | new (step 14c) | users' download page `/wiki/` (`index.html`, `wiki.css`), `base.html` (empty TiddlyWiki), `zzz_RemoteStoragePlugin.js` (= the top-level plugin: copy it here when the plugin changes), `tiddlers/*.tid` (starter tiddlers) |
+| `handlers/wiki.lua` | new (step 14c) | `GET /wiki/download`: builds the users' wiki file with the plugin and the server address built in |
+| `tools/make_wiki_base.lua` | new (step 14c) | makes `html/wiki/base.html` from any wiki file (keeps only the named helper plugins) |

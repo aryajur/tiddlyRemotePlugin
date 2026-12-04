@@ -21,6 +21,7 @@ local search = require("controllers.tiddly.remote.handlers.search")
 local account = require("controllers.tiddly.remote.handlers.account")
 local admin = require("controllers.tiddly.remote.handlers.admin")
 local groups = require("controllers.tiddly.remote.handlers.groups")
+local wiki = require("controllers.tiddly.remote.handlers.wiki")
 
 -- Admin routes: administrators only
 local function adminRoute(methods)
@@ -30,6 +31,8 @@ end
 local M = {
     -- Health check (no login needed)
     { uri = "^/health$", handler = health.handle },
+    -- the ready-made wiki file for users (step 14c; no login: it holds no secrets)
+    { uri = "^/wiki/download$", handler = request.dispatch({ GET = wiki.download }) },
 
     -- Login. setup and login need no login themselves.
     { uri = "^/api/setup$",  handler = request.dispatch({ POST = session.setup }) },
