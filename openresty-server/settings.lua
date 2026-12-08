@@ -20,7 +20,7 @@ M.DEFAULTS = {
     LOGIN_MAX_FAILURES = "5",         -- wrong passwords for one username before it is locked
     LOGIN_LOCK_SECONDS = "900",       -- how long (and within which time) - 15 minutes
     PUBLIC_SERVER_URL = "",           -- address built into downloaded wikis ("" = the one used to download)
-    WIKI_FILE_NAME = "TeamWiki.html", -- file name of the downloaded wiki (step 14c)
+    WIKI_FILE_NAME = "Muhoort-Wiki.html", -- file name of the downloaded wiki (step 14c)
     SUBDOMAIN = "wiki",               -- only used in log lines
     DOMAIN = "localhost",
     DB_HOST = "127.0.0.1",

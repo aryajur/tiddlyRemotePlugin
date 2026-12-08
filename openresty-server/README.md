@@ -86,7 +86,7 @@ Over HTTP (project root): `node verify/openresty_check.js`, and the step 09 test
 | `NGINX_LISTEN` | `127.0.0.1:8080` | server only: listen addresses written into nginx.conf by `deployment/copy_repository.sh` (commas between several; `setup_tailscale.sh` adds the Tailscale address) |
 | `BACKUP_KEEP_DAYS` | `14` | server only: days `tools/backup_db.sh` keeps backups |
 | `PUBLIC_SERVER_URL` | (empty) | address built into the downloaded wiki (`/wiki/download`); empty = the address used to download. `setup_tailscale.sh` writes the Tailscale address |
-| `WIKI_FILE_NAME` | `TeamWiki.html` | file name of the downloaded wiki |
+| `WIKI_FILE_NAME` | `Muhoort-Wiki.html` | file name of the downloaded wiki |
 Defaults live in `settings.lua`. The port is the `listen` line in `conf/nginx.conf`.
 
 ## Files

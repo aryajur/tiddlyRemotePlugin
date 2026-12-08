@@ -8,7 +8,7 @@
 --                                          so users never type the Server URL)
 --   html/wiki/tiddlers/*.tid             starter tiddlers (Welcome, SiteTitle, ...);
 --                                        %%SERVER_URL%% in their text becomes the address
--- and sends it as an attachment (WIKI_FILE_NAME, default TeamWiki.html).
+-- and sends it as an attachment (WIKI_FILE_NAME, default Muhoort-Wiki.html).
 --
 -- The server address is PUBLIC_SERVER_URL from .env (written by setup_tailscale.sh), or else
 -- the address the browser used for this download (http://<Host header>). No login is needed:
@@ -123,7 +123,7 @@ function M.download(path)
     local body = base:sub(1, after) .. table.concat(parts) .. base:sub(after + 1)
 
     local fileName = settings.get("WIKI_FILE_NAME")
-    if not fileName:match("^[%w%._%-]+%.html?$") then fileName = "TeamWiki.html" end
+    if not fileName:match("^[%w%._%-]+%.html?$") then fileName = "Muhoort-Wiki.html" end
     ngx.header["Content-Type"] = "text/html; charset=utf-8"
     ngx.header["Content-Disposition"] = 'attachment; filename="' .. fileName .. '"'
     ngx.header["Cache-Control"] = "no-store"

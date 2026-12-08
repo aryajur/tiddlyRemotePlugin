@@ -159,7 +159,7 @@ The server hands out a ready-made wiki file, so users install nothing but Tailsc
 | Address | What it is |
 |---|---|
 | `<server>/wiki/` | download page with short instructions (`html/wiki/index.html`) |
-| `<server>/wiki/download` | the wiki file `TeamWiki.html`, built at every download |
+| `<server>/wiki/download` | the wiki file `Muhoort-Wiki.html`, built at every download |
 | `<server>/wiki/zzz_RemoteStoragePlugin.js` | the current plugin, to update existing wikis |
 
 The downloaded file = `html/wiki/base.html` (empty TiddlyWiki Classic 2.10 with
@@ -254,7 +254,7 @@ into their wiki file (they save the wiki afterwards).
 | `DB_*` | the database login written by deploy_server.sh |
 | `BACKUP_KEEP_DAYS` | days the nightly backups are kept |
 | `PUBLIC_SERVER_URL` | address built into downloaded wikis (section 3a); written by `setup_tailscale.sh` |
-| `WIKI_FILE_NAME` | file name of the downloaded wiki (default `TeamWiki.html`) |
+| `WIKI_FILE_NAME` | file name of the downloaded wiki (default `Muhoort-Wiki.html`) |
 | everything else | as in development (see the server README) |
 
 A changed `.env` needs stop + start (a reload does not re-read it).
