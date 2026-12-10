@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
-  TiddlyWiki Access Server - admin panel (step 08)
-  Served by server.js at /admin/ (later by nginx: location /admin/).
+  Muhoort-Wiki admin panel.
+  Served by nginx at /admin/ (location /admin/ in conf/nginx.conf).
   No inline script or style: the Content-Security-Policy header allows only admin.js and admin.css.
 -->
 <html lang="en">
@@ -149,7 +149,7 @@
 				</div>
 			</div>
 
-			<!-- Join requests (step 08b) -->
+			<!-- Join requests -->
 			<div id="tab-requests" class="tab-panel" role="tabpanel" hidden>
 				<div class="toolbar">
 					<label class="inline"><input id="requests-all" type="checkbox"> Show handled requests too</label>

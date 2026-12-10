@@ -123,7 +123,7 @@ else
         break
     done
     NGINX_LISTEN="127.0.0.1:$PORT"
-    SERVER_NAME="$(ask "Server name (used in logs; the address users type is set up in step 14b)" "internal.muhoort.com")"
+    SERVER_NAME="$(ask "Server name (only used in log lines; the address users open is set up in the Tailscale part below)" "internal.muhoort.com")"
     SERVER_NAME="$(echo "$SERVER_NAME" | sed 's|^https\?://||; s|/.*||')"
     if [[ "$SERVER_NAME" == *.*.* ]]; then
         SUBDOMAIN="${SERVER_NAME%%.*}"; DOMAIN="${SERVER_NAME#*.}"

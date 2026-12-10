@@ -1,846 +1,183 @@
-# TiddlyWiki Remote Storage Plugin - Development Documentation
+# Muhoort-Wiki - developer notes
 
-**Last Updated**: 2025-11-12
-**Author**: Milind Gupta
-**License**: BSD 3-Clause
+**Author**: Milind Gupta - **License**: BSD 3-Clause
 
-## Project Overview
+This file is for developers (and Claude Code) working on the code. Users and
+administrators: see `README.md` and `DEPLOYMENT_GUIDE.md`.
 
-This is a plugin for **TiddlyWiki Classic** that enables storing tiddlers on a remote server instead of in the HTML file. It provides full search integration, lazy loading, offline support, and seamless integration with existing TiddlyWiki plugins like SearchOptionsPlugin.
+## What the project is
 
-### Key Capabilities
+A TiddlyWiki Classic plugin (`zzz_RemoteStoragePlugin.js`) plus its production server
+(`openresty-server/`, OpenResty + Lua + PostgreSQL). Each user has their own wiki file.
+Tiddlers marked **remote** live on the server, with users, groups, ownership and
+per-group access. The server is reached only through Tailscale.
 
-- 🌐 **Remote Storage**: Store tiddlers via REST API on any HTTP server
-- 🔍 **Unified Search**: Synchronous remote search integrated with local search
-- 📋 **SearchOptionsPlugin Integration**: Full compatibility for list view results
-- ⚡ **Lazy Loading**: Fetch content only when tiddler is opened
-- 🔄 **Auto-sync**: Configurable synchronization with remote server
-- 🛡️ **API Key Authentication**: Secure server communication
-- 📴 **Offline Support**: Queue changes when offline, sync when online
-- 💾 **LocalStorage Persistence**: Settings and pending changes survive page reloads
-- 🎨 **Visual Indicators**: Blue border and toolbar button styling for remote tiddlers
+| Part | Language | Where |
+|---|---|---|
+| Plugin (runs in the user's wiki file, from `file://`) | JavaScript (ES5, jQuery, TiddlyWiki Classic API) | `zzz_RemoteStoragePlugin.js` |
+| Server | Lua on OpenResty, PostgreSQL via pgmoon | `openresty-server/` |
+| Admin panel | Plain HTML/CSS/JS, no framework, no inline script (CSP) | `openresty-server/html/admin/` |
+| Deployment and console tools | Bash + Lua (`resty`) | `openresty-server/deployment/`, `openresty-server/tools/` |
+| API tests | Node.js 18+, no npm packages | `access-server/tests/` |
 
-## Project Structure
+**Languages: Lua (mostly) and JavaScript only.** No Python, not even one-liners in scripts
+(use `resty -e` with `cjson` instead).
 
-```
-tiddlyRemotePlugin/
-├── zzz_RemoteStoragePlugin.js    # Main plugin (1,181 lines)
-├── README.md                      # User documentation & installation
-├── CLAUDE.md                      # This file - development documentation
-├── NEXT.txt                       # Future roadmap (untracked)
-├── LICENSE                        # BSD 3-Clause
-├── .gitignore                     # Git exclusions
-└── remote-server-example/         # Node.js REST API server
-    ├── server.js                  # Express server (210 lines)
-    ├── package.json               # Node dependencies
-    ├── README.md                  # Server documentation
-    └── tiddlers/                  # File-based storage directory
-```
-
-## Technical Architecture
-
-### Plugin Architecture (zzz_RemoteStoragePlugin.js)
-
-The plugin is a single JavaScript file that extends TiddlyWiki Classic through several key mechanisms:
-
-#### 1. RemoteStorageAdaptor Class
-
-Extends `AdaptorBase` to implement the TiddlyWiki adaptor pattern:
-
-```javascript
-function RemoteStorageAdaptor() {
-    this.host = config.extensions.RemoteStorage.serverUrl;
-    this.apiKey = config.extensions.RemoteStorage.apiKey;
-}
-```
-
-**Key Methods**:
-- `getTiddlerList(context, userParams, callback)` - Fetches list of all remote tiddlers
-- `getTiddler(title, context, userParams, callback)` - Fetches single tiddler content
-- `putTiddler(tiddler, context, userParams, callback)` - Saves/updates tiddler on server
-- `deleteTiddler(title, context, userParams, callback)` - Deletes tiddler from server
-- `searchTiddlers(query, context, userParams, callback)` - Searches remote tiddlers
-
-**Location**: Lines 263-493
-
-#### 2. Function Overriding Pattern
-
-The plugin hooks into core TiddlyWiki functions to intercept operations:
-
-| Function | Purpose | Lines |
-|----------|---------|-------|
-| `store.saveTiddler` | Auto-sync remote tiddlers to server | 682-716 |
-| `store.deleteTiddler` | Delete from remote server | 721-739 |
-| `story.displayTiddler` | Lazy load remote tiddler content | 744-774 |
-| `TiddlyWiki.prototype.search` | Add remote search results | 781-857 |
-| `store.allTiddlersAsHtml` | Exclude remote content from HTML save | 863-905 |
-| `store.loadFromDiv` | Auto-sync on wiki load | 910-918 |
-| `story.refreshTiddler` | Add visual indicators | 985-1001 |
-| `config.macros.toolbar.invokeCommand` | Style remote button | 939-957 |
-
-#### 3. Remote Tiddler Detection
-
-Tiddlers are marked as remote using custom fields:
-
-```javascript
-// Check if remote
-Tiddler.prototype.isRemote = function() {
-    return this.fields['remote.storage'] === 'true';
-};
-
-// Set remote status
-Tiddler.prototype.setRemote = function(isRemote) {
-    if(isRemote) {
-        this.fields['remote.storage'] = 'true';
-        this.fields['server.type'] = 'remotestorage';
-        this.fields['server.host'] = config.extensions.RemoteStorage.serverUrl;
-    }
-};
-```
-
-**Location**: Lines 663-677
-
-Remote tiddlers use a placeholder until loaded:
-```javascript
-text: '[This tiddler is stored remotely]'
-```
-
-#### 4. Cache Management System
-
-Implements time-based caching with configurable timeout:
-
-```javascript
-config.extensions.RemoteStorage = {
-    cache: {},                  // In-memory cache
-    cacheTimeout: 300000,       // 5 minutes default
-    // ...
-};
-```
-
-**Cache Functions** (Lines 584-605):
-- `cacheTiddler(tiddler)` - Store with timestamp
-- `getCachedTiddler(title)` - Retrieve if not expired
-- `removeCachedTiddler(title)` - Delete from cache
-
-#### 5. Offline Queue System
-
-Queues changes when offline, syncs when connection restored:
-
-```javascript
-config.extensions.RemoteStorage.pendingChanges = {};
-```
-
-**Queue Functions** (Lines 607-658):
-- `queueChange(operation, data)` - Add to queue and localStorage
-- `syncPendingChanges()` - Process queue when online
-
-**Event Listeners** (Lines 31-39):
-```javascript
-window.addEventListener('online', function() {
-    config.extensions.RemoteStorage.isOnline = true;
-    config.extensions.RemoteStorage.syncPendingChanges();
-    config.extensions.RemoteStorage.syncRemoteList();
-});
-```
-
-#### 6. Toolbar Integration
-
-Dynamically adds "remote" button to tiddler toolbars:
-
-**Command Definition** (Lines 44-121):
-```javascript
-config.commands.remoteStorage = {
-    text: "remote",
-    tooltip: "Toggle remote storage for this tiddler",
-    handler: function(event, src, title) { /* ... */ }
-};
-```
-
-**Toolbar Injection** (Lines 128-258):
-- Modifies `ToolbarCommands` tiddler
-- Places button before `>` separator (main area)
-- Adds to both ViewToolbar and EditToolbar
-- Refreshes all displayed tiddlers to show button
-
-#### 7. Search Integration
-
-**Synchronous Remote Search** (Lines 781-857):
-
-Critical for SearchOptionsPlugin compatibility. Uses synchronous XHR to fetch results inline:
-
-```javascript
-var xhr = new XMLHttpRequest();
-xhr.open('GET', url, false); // false = synchronous
-xhr.send();
-```
-
-Why synchronous?
-- TiddlyWiki's search function expects immediate results
-- SearchOptionsPlugin needs results in same execution context
-- Async would break the list view display
-
-Combines local and remote results, removing duplicates.
-
-#### 8. Configuration UI
-
-**Backstage Macro** (Lines 1006-1128):
-
-Creates configuration panel in backstage area:
-- Server URL input
-- API Key (password field)
-- Checkboxes: Auto-sync, Lazy loading, Remote search
-- Cache timeout input
-- Buttons: Save Settings, Test Connection, Sync Remote List
-- Status display (online status, cache size, pending changes, last sync)
-
-**LocalStorage Persistence** (Lines 1131-1149):
-All settings saved to localStorage and restored on page load.
-
-#### 9. Visual Styling
-
-**CSS Injection** (Lines 962-982):
-
-```css
-.toolbar .remoteStorage.remoteActive {
-    color: #0a84ff !important;
-    font-weight: bold;
-    background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%);
-    border: 1px solid #0a84ff;
-}
-
-.tiddler.remoteIndication {
-    border-left: 3px solid #0a84ff;
-}
-```
-
-### Server Architecture (server.js)
-
-**Technology Stack**:
-- Node.js + Express.js
-- CORS enabled for cross-origin requests
-- Body-parser for JSON (50MB limit for large tiddlers)
-- File-based storage (no database required)
-
-**API Endpoints**:
-
-| Method | Endpoint | Purpose | Handler Lines |
-|--------|----------|---------|---------------|
-| GET | `/api/tiddlers` | List all tiddlers | 60-87 |
-| GET | `/api/tiddlers/:title` | Get specific tiddler | 90-104 |
-| PUT | `/api/tiddlers/:title` | Create/update tiddler | 107-128 |
-| DELETE | `/api/tiddlers/:title` | Delete tiddler | 131-144 |
-| GET | `/api/search?q=query` | Search tiddlers | 147-182 |
-| GET | `/health` | Health check | 185-187 |
-
-**Authentication**:
-- Optional API key via `X-API-Key` header
-- Middleware checks on all `/api/*` routes (Lines 31-36)
-- Environment variable: `API_KEY`
-
-**Storage Strategy**:
-- Each tiddler = one JSON file
-- Filename: `sanitizedTitle.json`
-- Directory: `DATA_DIR` env variable (default: `./tiddlers`)
-- Character sanitization: `[<>:"/\\|?*]` → `_` (Line 48-51)
-
-**Search Implementation** (Lines 147-182):
-- Simple case-insensitive text search
-- Searches: title, text content, tags
-- Returns: title, modified, modifier, tags, snippet (first 200 chars)
-
-## Data Flow Diagrams
-
-### Tiddler Save Flow
+## Repository layout
 
 ```
-User edits tiddler
-    ↓
-store.saveTiddler() [overridden]
-    ↓
-Check if isRemote()
-    ↓
-YES → RemoteStorageAdaptor.putTiddler()
-    ↓
-Online? → YES → AJAX PUT to /api/tiddlers/:title
-    ↓                   ↓
-    NO                  Success → Update cache
-    ↓                            → Sync remote list
-Queue for later                  → Clear dirty flag
+README.md, DEPLOYMENT_GUIDE.md, CLAUDE.md, LICENSE
+zzz_RemoteStoragePlugin.js        plugin source (master copy)
+openresty-server/                 THE server (deployed as ~/tiddlyWiki/backend)
+  conf/nginx.conf                 listen lines between LISTEN-BEGIN/END (rewritten on deploy), env lines, locations
+  root.lua                        entry point of every request: CORS, route loop, JSON 404/500
+  controllers/tiddly/remote/
+    controller.lua                route table: { uri = <Lua pattern>, handler }
+    handlers/*.lua                health, session, tiddlers, search, account, groups, admin, wiki
+  auth.lua acl.lua storage.lua users.lua requests.lua sessions.lua loginlimit.lua crypto.lua db.lua
+  request.lua response.lua settings.lua env_helper.lua log_helper.lua globals.lua
+  models/postgresql/              migration runner + tiddly/remote/migrationList.lua (the tables)
+  html/admin/                     admin panel
+  html/wiki/                      download page, base.html (empty TiddlyWiki), plugin copy, tiddlers/*.tid
+  tools/                          admin_password, backup_db, db_check, acl_check, crypto_check, make_wiki_base
+  deployment/                     deploy_server, update_server, setup_tailscale, copy_repository,
+                                  install_openresty, install_crontab, logrotate template, README (ops reference)
+access-server/tests/              321 API tests (run.js + suites/), used against any server URL
+access-server/ (rest)             earlier Node.js prototype of the same API - reference only, not deployed
+remote-server-example/, test/     original example server and a dev test wiki - not used
 ```
 
-### Lazy Loading Flow
+## Server architecture
 
 ```
-User clicks tiddler
-    ↓
-story.displayTiddler() [overridden]
-    ↓
-Check if remote placeholder
-    ↓
-YES → Show "Loading..." message
-    ↓
-RemoteStorageAdaptor.getTiddler()
-    ↓
-Check cache
-    ↓
-HIT → Return cached        MISS → AJAX GET /api/tiddlers/:title
-    ↓                               ↓
-Display tiddler                     Cache result → Display
+request -> nginx (conf/nginx.conf) -> root.lua -> controller.lua (first matching uri pattern)
+        -> auth.required / adminOnly (auth.lua: Bearer token -> sessions -> user re-read from DB)
+        -> handlers/<x>.lua -> acl.lua (may this user?) -> storage.lua / users.lua / ... -> db.lua
+        -> response.lua (JSON envelope)
 ```
 
-### Search Flow
+- **Static files:** `/admin/` and `/wiki/` are served by nginx from `html/` with strict
+  security headers. `/wiki/download` goes through Lua (`handlers/wiki.lua`): it puts the
+  plugin, the tiddler `RemoteStorageServerUrl` (`PUBLIC_SERVER_URL`, or the request's host)
+  and `html/wiki/tiddlers/*.tid` into `base.html`.
+- **Reply envelope** (every API answer): `{RESP: "SUCCESS"|"ERROR", CODE, MSG, DATA, META}`.
+  The plugin's `unwrap()` also accepts raw JSON (older servers).
+- **Auth:** `POST /api/login` returns a token. The database stores only its hash (table
+  `sessions`, `SESSION_TTL` default 8 h). The user and their groups are re-read on every
+  request, so disabling a user or changing groups takes effect at once.
+- **Access rules (`acl.lua`):** admins may access everything. Others may see, search and
+  edit a tiddler if they share at least one group with it. Tiddlers without a group follow
+  `UNGROUPED_POLICY` (`admin` = admins only, the default; `everyone`). The owner (who first
+  stored it) or an admin may change its groups or delete it. A new tiddler from a normal
+  user gets the requested groups they belong to, else their default group.
+- **Edit conflicts:** every tiddler has a `revision`. A save must send the revision it was
+  based on; a mismatch gives 409 and the plugin shows a conflict message.
+- **Login limit:** `loginlimit.lua` with `lua_shared_dict login_attempts`: 5 failures lock
+  that username for 15 min (also for own-password changes).
+- **Audit:** every admin-API change and every console tool writes a row to `audit_log`
+  (console actor = `server-console`).
 
-```
-User types search
-    ↓
-TiddlyWiki.prototype.search() [overridden]
-    ↓
-Execute local search (original function)
-    ↓
-Remote search enabled? → YES → Synchronous XHR to /api/search
-    ↓                               ↓
-    NO                              Parse results
-    ↓                               ↓
-Return local only              Create placeholders for new tiddlers
-                                    ↓
-                               Merge with local results (dedupe)
-                                    ↓
-                               Return combined results
-```
+### API
 
-## Configuration System
+| Route | Methods | Access |
+|---|---|---|
+| `/health` | GET | public: status, database, auth mode, `setupRequired`, feature list |
+| `/wiki/download` | GET | public (the network itself is private) |
+| `/api/setup` | POST | first administrator; only from 127.0.0.1 unless `SETUP_ALLOW_REMOTE=true` |
+| `/api/login`, `/api/logout`, `/api/me` | POST, POST, GET | login / logged in |
+| `/api/me/access`, `/api/me/password`, `/api/me/tiddler-groups` | GET, PUT, PUT | logged in |
+| `/api/me/groups`, `/api/me/group-requests[/<id>]` | GET, POST, DELETE | logged in |
+| `/api/tiddlers`, `/api/tiddlers/<title>`, `/api/search?q=` | GET, GET/PUT/DELETE, GET | logged in, filtered by `acl.lua` |
+| `/api/admin/users[/<name>]`, `/api/admin/groups[/<name>]` | GET/POST, PUT/DELETE | admin |
+| `/api/admin/tiddlers`, `/api/admin/tiddler-groups`, `/api/admin/tiddler-owner` | GET, PUT, PUT | admin |
+| `/api/admin/group-requests[/<id>]` | GET, PUT | admin |
 
-### Plugin Configuration Object
+### Database (`models/postgresql/tiddly/remote/migrationList.lua`)
 
-```javascript
-config.extensions.RemoteStorage = {
-    serverUrl: '',              // Remote server URL
-    apiKey: '',                 // Optional API key
-    cacheTimeout: 300000,       // 5 minutes
-    autoSync: true,             // Auto-sync on load
-    lazyLoading: true,          // Lazy load content
-    cache: {},                  // In-memory cache
-    pendingChanges: {},         // Offline queue
-    isOnline: true,             // Network status
-    lastSyncTime: 0,            // Last sync timestamp
-    searchRemote: true          // Enable remote search
-};
-```
+`groups` (name, visibility public/private/admin) - `users` (password_hash, is_admin,
+disabled, default_group) - `user_groups` - `tiddlers` (title, text, tags, fields, owner,
+revision) - `tiddler_groups` - `group_requests` - `sessions` (token_hash, expires_at) -
+`audit_log`. Local (non-remote) tiddlers are never on the server. There is no tiddler
+history: the nightly backup is the only way back.
 
-### LocalStorage Keys
+## Plugin architecture (`zzz_RemoteStoragePlugin.js`)
 
-All settings persist across page reloads:
+- **Remote marker:** field `remote.storage = "true"`. Remote tiddlers are left out of the
+  saved HTML file (`store.allTiddlersAsHtml` override). The file keeps only a placeholder;
+  the content is loaded lazily on open (`story.displayTiddler` override).
+- **Overrides:** `store.saveTiddler`, `store.deleteTiddler`, `story.displayTiddler`,
+  `TiddlyWiki.prototype.search` (synchronous XHR, because TiddlyWiki and SearchOptionsPlugin
+  expect results at once), `store.allTiddlersAsHtml`, `store.loadFromDiv`,
+  `story.refreshTiddler`, `config.macros.toolbar.invokeCommand`.
+- **`RemoteStorageAdaptor`:** getTiddlerList / getTiddler / putTiddler / deleteTiddler /
+  searchTiddlers. Headers come from `getAuthHeaders()` (Bearer token; `X-API-Key` only for
+  the old example server).
+- **Macros (also usable in any tiddler):** `<<remoteStorage>>` (backstage settings panel),
+  `<<remoteLogin>>`, `<<remoteMyAccess>>`, `<<remoteCompanyGroups>>`. Views redraw
+  themselves through `refreshViews()` after a login or other change.
+- **Server address:** the tiddler `RemoteStorageServerUrl` (built in by `/wiki/download`)
+  wins over localStorage. Changing the URL in the panel also rewrites that tiddler.
+- **Feature detection:** `/health` reports features (`revisions`, `passwordChange`,
+  `loginLimit`, ...). The plugin enables those parts only when the server has them.
+- **localStorage keys:** `RemoteStorage.serverUrl`, `.authToken`, `.username`, `.lastUser`,
+  `.pendingChanges`, `.autoSync`, `.lazyLoading`, `.searchRemote`, `.cacheTimeout`, `.apiKey`.
+- **Offline queue:** used when the browser reports offline (`navigator.onLine`). A server
+  that is merely unreachable (for example Tailscale switched off) gives an error instead.
+- The `zzz_` prefix makes it load after other plugins (SearchOptionsPlugin).
 
-- `RemoteStorage.serverUrl`
-- `RemoteStorage.apiKey`
-- `RemoteStorage.autoSync`
-- `RemoteStorage.lazyLoading`
-- `RemoteStorage.searchRemote`
-- `RemoteStorage.cacheTimeout`
-- `RemoteStorage.pendingChanges`
+## Rules and conventions
 
-## Plugin Naming Convention
+- **House files - do not edit:** `env_helper.lua`, `log_helper.lua`, `models/postgresql/migrations.lua`,
+  `config.lua`, `errorH.lua`, and the house parts of `root.lua` / `response.lua`. They are
+  shared with the company's other OpenResty services (MuhoortLLM, MuhoortService). Their
+  commented-out lines are part of the house versions.
+- **SQL:** always `$1, $2 ...` parameters via `db.lua`; never paste values into SQL text.
+  No PostgreSQL ARRAY columns in results (pgmoon needs lpeg for them); use jsonb / json_agg.
+- **New setting:** default in `settings.lua`, documented line in `.env.example`, an
+  `env NAME;` line in `conf/nginx.conf`, and a row in `deployment/README.md`.
+- **Schema change:** append a new migration to `migrationList.lua` (with its undo part);
+  never edit one that has run. `update_server.sh` runs new migrations.
+- **Plugin change:** bump `|Version|` in the header **and** `version.extensions.RemoteStoragePlugin`,
+  then copy the file to `openresty-server/html/wiki/zzz_RemoteStoragePlugin.js`. The two
+  copies must be byte-identical (`cmp`).
+- **Server change:** bump `_VERSION` in `globals.lua` (shown in every log line and by
+  `update_server.sh`).
+- **Line endings:** `.sh`, `.lua`, `.conf` must stay LF (`openresty-server/.gitattributes`).
+- **Never commit** `.env`, `logs/`, `*_temp/`, backups or database dumps.
+- Comments describe what the code does now. No development step or ticket labels.
 
-The `zzz_` prefix ensures load order:
-- TiddlyWiki loads plugins alphabetically
-- `zzz_RemoteStoragePlugin` loads after `SearchOptionsPlugin`
-- Critical for proper integration with existing plugins
-- Toolbar commands must be defined before other plugins reference them
+## Development (WSL / Linux)
 
-## Compatibility & Integration
-
-### TiddlyWiki Classic Version
-- **Requires**: TiddlyWiki Classic 2.1+
-- **jQuery**: Uses jQuery for AJAX and DOM manipulation
-- **AdaptorBase**: Extends built-in adaptor system
-
-### SearchOptionsPlugin Integration
-
-**How it works**:
-1. SearchOptionsPlugin calls `store.search()`
-2. Our overridden search adds remote results
-3. SearchOptionsPlugin receives combined results
-4. List view displays both local and remote tiddlers
-5. No configuration needed - automatic integration
-
-**Key Features**:
-- Remote results appear in list view
-- Toggle between "Open Tiddlers" and "List View" modes
-- Duplicate detection prevents showing same tiddler twice
-- Lazy loading works with list view clicks
-
-### Browser Compatibility
-
-**Requirements**:
-- Modern browser with localStorage support
-- XMLHttpRequest support (for search)
-- jQuery (bundled with TiddlyWiki Classic)
-
-**Tested On**:
-- Chrome/Edge (Chromium)
-- Firefox
-- Safari
-
-## Development Guidelines
-
-### Code Style
-
-**Conventions Used**:
-- TiddlyWiki Classic patterns (prototypes, config objects)
-- jQuery for AJAX and DOM manipulation
-- Function-based architecture (not ES6 classes)
-- Inline documentation for complex sections
-
-### Key Extension Points
-
-If extending the plugin:
-
-1. **New Server Endpoints**: Add to `RemoteStorageAdaptor.prototype`
-2. **New Settings**: Add to `config.extensions.RemoteStorage` + localStorage
-3. **New Toolbar Commands**: Follow `config.commands.remoteStorage` pattern
-4. **New CSS**: Add to `config.shadowTiddlers.StyleSheetRemoteStorage`
-5. **New Backstage Tasks**: Add to `config.backstageTasks` array
-
-### Testing Checklist
-
-**Manual Testing**:
-- [ ] Toggle tiddler to remote storage
-- [ ] Edit remote tiddler (saves to server)
-- [ ] Delete remote tiddler (removes from server)
-- [ ] Search includes remote results
-- [ ] Lazy loading works when clicking tiddler
-- [ ] Offline queue works (disconnect, edit, reconnect)
-- [ ] Settings persist across page reload
-- [ ] Test Connection button works
-- [ ] Sync Remote List button works
-- [ ] Visual indicators appear (blue border, button styling)
-- [ ] SearchOptionsPlugin list view shows remote tiddlers
-
-**Server Testing**:
-- [ ] All 5 API endpoints respond correctly
-- [ ] API key authentication works
-- [ ] CORS allows browser requests
-- [ ] Search returns relevant results
-- [ ] Files are created/updated/deleted correctly
-
-## Git Workflow
-
-### Current Status
-- **Branch**: `main`
-- **Commits**: 3 total
-  - `35a0e68` - Added Readme
-  - `54ea3ad` - The plugin tested for simple tiddlers and searching
-  - `9e1ed0b` - Initial commit
-
-### Modified Files (Uncommitted)
-- `.gitignore`
-- `LICENSE`
-- `README.md`
-- `INSTALLATION.md` (will be merged into README.md)
-- `remote-server-example/README.md`
-- `remote-server-example/package.json`
-- `remote-server-example/server.js`
-- `zzz_RemoteStoragePlugin.js`
-
-### Untracked Files
-- `NEXT.txt` - Future roadmap (intentionally untracked for planning)
-- `CLAUDE.md` - This documentation file
-
-## Future Roadmap (from NEXT.txt)
-
-### 1. Image Integration (High Priority)
-
-**Goal**: Seamlessly upload and manage images in remote tiddlers
-
-**Detection Points**:
-- During tiddler save - scan for `[img[...]]` syntax
-- During drag & drop - intercept image files
-- During paste - detect base64 data URIs
-- During external link processing - detect `file://` URLs
-
-**Image Reference Types to Handle**:
-```javascript
-// Base64 embedded
-[img[data:image/png;base64,iVBORw0KGgo...]]
-
-// Local file references
-[img[./images/photo.jpg]]
-[img[file:///C:/Users/photos/image.png]]
-
-// Relative paths
-[img[images/diagram.svg]]
-
-// Binary tiddler references
-[img[MyImageTiddler]]
-```
-
-**New Server Endpoints**:
-```
-POST   /api/images           - Upload image (base64 or multipart)
-GET    /api/images/:imageId  - Get image by ID
-GET    /api/images           - List all images
-DELETE /api/images/:imageId  - Delete image
-```
-
-**Server Response Format**:
-```json
-{
-  "imageId": "abc-123-uuid",
-  "url": "/api/images/abc-123-uuid",
-  "filename": "photo.jpg",
-  "contentType": "image/jpeg"
-}
-```
-
-**URL Rewriting Strategy**:
-```javascript
-// Before save to server
-[img[./photos/sunset.jpg]]
-  → [img[{{remote-server-url}}/api/images/abc-123-uuid]]
-
-// Store mapping in tiddler fields
-fields: {
-  "remote.images": JSON.stringify({
-    "./photos/sunset.jpg": "abc-123-uuid",
-    "data:image/png;base64,...": "def-456-uuid"
-  })
-}
-```
-
-**Implementation Points**:
-1. **Enhanced `putTiddler`**: Scan text for images, upload, rewrite URLs
-2. **New Functions**:
-   - `config.extensions.RemoteStorage.processImages(tiddlerText, imageMapping)`
-   - `config.extensions.RemoteStorage.uploadImage(imageData, callback)`
-3. **Drag & Drop Handler**: Override TiddlyWiki's handler for images
-4. **Cleanup**: Delete orphaned images when tiddler deleted
-
-**Complexity Estimate**: High - requires text parsing, binary uploads, URL rewriting
-
-### 2. Document Integration (Medium Priority)
-
-Similar to image integration but for PDF, DOC, etc.
-
-**File Types**:
-- PDF documents
-- Office files (DOC, DOCX, XLS, XLSX)
-- Text files
-- Archives (ZIP, etc.)
-
-**Server Endpoints**:
-```
-POST   /api/documents/:docId
-GET    /api/documents/:docId
-DELETE /api/documents/:docId
-```
-
-### 3. Access Control (Medium Priority)
-
-**User Authentication**:
-- Multi-user support
-- Per-tiddler permissions
-- User groups and roles
-
-**Potential Implementation**:
-- JWT tokens
-- OAuth integration
-- Per-tiddler ACL fields
-
-**Server Changes**:
-- User management endpoints
-- Permission checking middleware
-- Session management
-
-### 4. OpenResty Server (Low Priority)
-
-**Why OpenResty**:
-- High performance (Nginx + Lua)
-- Better for production deployments
-- Easier scaling
-- Built-in caching
-
-**Alternative to**: Current Express.js server
-
-## Deployment Considerations
-
-### Development Setup
+One-time setup and run commands: `openresty-server/README.md`. In short, in `openresty-server/`:
 
 ```bash
-# Clone repository
-git clone <repo-url>
-cd tiddlyRemotePlugin
-
-# Start server
-cd remote-server-example
-npm install
-npm start
-
-# Server runs on http://localhost:3000
+cp .env.example .env            # set DB_PASSWORD; the role needs CREATEDB
+models/postgresql/migrate.sh    # create the database and tables
+./startNginX.sh                 # foreground, http://localhost:8080 (lua_code_cache off in development)
 ```
 
-### Production Deployment
+Deployment rewrites `nginx.conf`: listen addresses from `NGINX_LISTEN`, `lua_code_cache on`,
+`error_log ... info`, `user` and `server_name`.
 
-**Server Recommendations**:
-1. **Use HTTPS** - Always encrypt API traffic
-2. **Strong API Key** - Generate cryptographically secure key
-3. **Environment Variables** - Never hardcode secrets
-4. **Rate Limiting** - Add express-rate-limit middleware
-5. **Input Validation** - Sanitize all user input
-6. **Backup Strategy** - Regular backups of tiddlers directory
-7. **Process Manager** - Use PM2 or systemd for server
-8. **Reverse Proxy** - Nginx or Apache in front of Node.js
+## Tests
 
-**Docker Deployment**:
-```dockerfile
-FROM node:18-alpine
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci --only=production
-COPY server.js ./
-EXPOSE 3000
-CMD ["node", "server.js"]
-```
+| What | Command | Notes |
+|---|---|---|
+| API tests (321) | `node access-server/tests/run.js --url http://localhost:8080 --admin admin --password '<pw>'` | creates and deletes `zz*` users, groups and tiddlers: **never against a server with real data**. `--list`, `--only <suite>` |
+| Database check | `openresty-server/tools/run.sh tools/db_check.lua` | changes are rolled back |
+| Access rules | `openresty-server/tools/run.sh tools/acl_check.lua` | no database needed |
+| Password hashes | `openresty-server/tools/run.sh tools/crypto_check.lua` | |
+| Wiki download | `curl -s http://127.0.0.1:8080/wiki/download \| grep -A1 'title="RemoteStorageServerUrl"'` | shows the built-in address |
 
-```bash
-docker build -t tiddlywiki-remote-storage .
-docker run -p 3000:3000 \
-  -v $(pwd)/tiddlers:/app/tiddlers \
-  -e API_KEY=your-secret-key \
-  tiddlywiki-remote-storage
-```
+## Deployment
 
-**Environment Variables**:
-```bash
-export PORT=3000
-export DATA_DIR=/var/tiddlywiki/tiddlers
-export API_KEY=your-secret-api-key
-export NODE_ENV=production
-```
+`DEPLOYMENT_GUIDE.md` (step by step) and `openresty-server/deployment/README.md`
+(technical reference: update, rollback, restore, moving servers).
 
-### Security Checklist
-
-- [ ] HTTPS enabled
-- [ ] Strong API key (32+ characters)
-- [ ] API key not in version control
-- [ ] Input sanitization on all endpoints
-- [ ] File size limits enforced
-- [ ] CORS configured for specific domains only
-- [ ] Rate limiting enabled
-- [ ] Regular security updates
-- [ ] Backup and disaster recovery plan
-- [ ] Access logs enabled
-- [ ] Error messages don't leak sensitive info
-
-## Troubleshooting Guide
-
-### Plugin Not Appearing
-- Ensure tiddler has `systemConfig` tag
-- Save and reload TiddlyWiki
-- Clear browser cache
-- Check browser console for errors
-
-### Remote Button Not Showing
-- Verify server URL is configured
-- Check backstage → "remote storage" settings
-- Refresh tiddler display
-- Check ToolbarCommands tiddler
-
-### Connection Errors
-- Verify server is running
-- Check URL format (no trailing slash)
-- Browser console for CORS errors
-- Verify API key matches
-- Test with curl: `curl http://localhost:3000/health`
-
-### Remote Search Not Working
-- Enable "Search Remote" in settings
-- Check server `/api/search` endpoint
-- Look for error messages in popup
-- Verify server is online
-- Check API key
-
-### Sync Issues
-- Check online/offline status
-- Review pending changes in settings
-- Click "Sync Pending Changes" button
-- Check server logs for errors
-
-### Performance Issues
-- Reduce cache timeout
-- Enable lazy loading
-- Check network latency
-- Review server performance
-- Check for large tiddlers
-
-## Code Quality Notes
-
-### Strengths
-- Well-organized with clear sections
-- Comprehensive error handling
-- Good inline comments
-- Proper use of TiddlyWiki patterns
-- Backwards compatible with SearchOptionsPlugin
-- Offline-first design with queue system
-- No external dependencies beyond TiddlyWiki/jQuery
-
-### Areas for Improvement
-- **Synchronous XHR**: Deprecated but necessary for compatibility
-- **No Unit Tests**: Should add automated testing
-- **Image Upload**: Adds significant complexity
-- **Input Sanitization**: Server could be more robust
-- **Conflict Resolution**: No multi-user conflict handling
-- **Error Recovery**: Limited retry logic
-- **Documentation**: Could add JSDoc comments
-
-### Technical Debt
-- Synchronous XHR in search (unavoidable without major refactor)
-- Direct DOM manipulation could use more jQuery
-- Some functions are quite long (200+ lines)
-- Limited error context in some callbacks
-
-## Performance Characteristics
-
-### Plugin Load Time
-- ~1181 lines of JavaScript
-- Loads after other plugins (zzz_ prefix)
-- jQuery dependency
-- Minimal initialization overhead
-
-### Runtime Performance
-- **Local Search**: No overhead
-- **Remote Search**: Adds network latency (sync request blocks)
-- **Cache**: O(1) lookup with timestamp check
-- **Lazy Loading**: Only fetches when needed
-- **Sync**: Async, doesn't block UI
-
-### Network Usage
-- **Lazy Loading**: Minimal - only fetches opened tiddlers
-- **Aggressive Sync**: Higher - fetches all on load
-- **Search**: One request per search query
-- **Save**: One PUT request per save
-
-### Storage Usage
-- **LocalStorage**: Settings + pending changes queue
-- **Memory**: In-memory cache with TTL
-- **Server**: One JSON file per tiddler
-
-## API Reference
-
-### Main Configuration Object
-
-```javascript
-config.extensions.RemoteStorage
-```
-
-**Properties**:
-- `serverUrl` (String) - Remote server URL
-- `apiKey` (String) - API key for authentication
-- `cacheTimeout` (Number) - Cache TTL in milliseconds
-- `autoSync` (Boolean) - Auto-sync on load
-- `lazyLoading` (Boolean) - Lazy load content
-- `cache` (Object) - In-memory cache
-- `pendingChanges` (Object) - Offline queue
-- `isOnline` (Boolean) - Network status
-- `lastSyncTime` (Number) - Last sync timestamp
-- `searchRemote` (Boolean) - Enable remote search
-
-**Methods**:
-- `updateRemoteList(remoteTiddlers)` - Update remote tiddler list
-- `syncRemoteList()` - Sync list from server
-- `cacheTiddler(tiddler)` - Cache a tiddler
-- `getCachedTiddler(title)` - Get cached tiddler
-- `removeCachedTiddler(title)` - Remove from cache
-- `queueChange(operation, data)` - Queue offline change
-- `syncPendingChanges()` - Sync queued changes
-- `syncRemoteTiddlers()` - Sync all remote tiddler content
-
-### Tiddler Extensions
-
-```javascript
-Tiddler.prototype.isRemote()
-```
-Returns `true` if tiddler is stored remotely.
-
-```javascript
-Tiddler.prototype.setRemote(isRemote)
-```
-Sets remote storage status for tiddler.
-
-### RemoteStorageAdaptor
-
-```javascript
-var adaptor = new RemoteStorageAdaptor();
-```
-
-**Methods**:
-- `getTiddlerList(context, userParams, callback)`
-- `getTiddler(title, context, userParams, callback)`
-- `putTiddler(tiddler, context, userParams, callback)`
-- `deleteTiddler(title, context, userParams, callback)`
-- `searchTiddlers(query, context, userParams, callback)`
-
-**Context Object**:
-```javascript
-{
-  status: true/false,          // Success/failure
-  statusText: "error message", // Error description
-  tiddler: tiddlerObject,      // Returned tiddler
-  tiddlers: [array],           // Returned list
-  searchResults: [array]       // Search results
-}
-```
-
-## Version History
-
-- **v1.9.1** - Current version
-  - Remote search integration
-  - SearchOptionsPlugin compatibility
-  - Lazy loading
-  - Offline queue
-  - Visual indicators
-
-- **Earlier versions**
-  - Basic remote storage
-  - Toolbar integration
-  - Cache system
-
-## Contributing
-
-When making changes:
-
-1. **Update this file** - Keep CLAUDE.md current with changes
-2. **Test thoroughly** - Use manual testing checklist
-3. **Update README.md** - If user-facing changes
-4. **Update NEXT.txt** - If planning new features
-5. **Commit messages** - Clear, descriptive commit messages
-6. **Code style** - Follow existing TiddlyWiki patterns
-
-## Resources
-
-### TiddlyWiki Classic Documentation
-- [TiddlyWiki.com](http://tiddlywiki.com/)
-- [TiddlyWiki Classic Documentation](http://classic.tiddlywiki.com/)
-- [Plugin Development Guide](http://tiddlywiki.org/wiki/Plugins)
-
-### Related Plugins
-- [SearchOptionsPlugin](http://www.tiddlytools.com/#SearchOptionsPlugin) by Eric Shulman
-
-### Server Technologies
-- [Express.js Documentation](https://expressjs.com/)
-- [Node.js Documentation](https://nodejs.org/)
-
-## Contact & Support
-
-**Author**: Milind Gupta
-**License**: BSD 3-Clause
-**Repository**: [GitHub URL]
-
-For issues, questions, or contributions:
-- Review this documentation
-- Check the troubleshooting guide
-- Test with the example server
-- Open an issue on GitHub
-
----
-
-**End of Development Documentation**
+Important operational facts:
+- The server runs as a normal user (no root, no port 80), on `127.0.0.1` and the Tailscale
+  address only. It is started at boot by cron (`@reboot`). Backups run at 02:30 server time.
+- **Never start the server inside tmux** on Ubuntu 24.04. With `Linger=no` the user's
+  systemd manager stops everything started in tmux about 10 s after the last SSH logout.
+  `deploy_server.sh` and `update_server.sh` start the server, so after running them in
+  tmux, restart it from a plain SSH session (guide, Part D).
