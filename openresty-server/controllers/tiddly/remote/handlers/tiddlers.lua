@@ -17,6 +17,8 @@
 -- Ownership: the user who first stores a tiddler becomes its owner (set here, never taken
 -- from the request). Group members may read and edit it; only the owner or an
 -- administrator may change its groups or delete it.
+-- Signed edits: the server sets "modifier" (the logged-in user) and "creator" (who first
+-- stored it) on every save; names sent by the wiki are ignored.
 -- Group names in replies: a normal user only sees the groups they are in and public
 -- groups (acl.visibleGroups). The database keeps all groups.
 
@@ -133,8 +135,14 @@ function M.put(path)
     if type(tiddler.modified) ~= "string" or tiddler.modified == "" then
         tiddler.modified = os.date("!%Y-%m-%dT%H:%M:%S") .. string.format(".%03dZ", math.floor((ngx.now() % 1) * 1000))
     end
-    if type(tiddler.modifier) ~= "string" or tiddler.modifier == "" then
-        tiddler.modifier = "RemoteStorage"
+    -- Signed by the server: the modifier is always the logged-in user, the creator the user
+    -- who first stored it. Names sent by the wiki are ignored, so "changed by" on a shared
+    -- tiddler cannot be faked.
+    tiddler.modifier = user.username
+    if existing then
+        tiddler.creator = type(existing.creator) == "string" and existing.creator or existing.owner
+    else
+        tiddler.creator = user.username
     end
 
     local revision, current = storage.put(tiddler, groups, owner, existing and expectedRevision or nil)

@@ -268,7 +268,7 @@ Check: `ls $SRC/deployment/deploy_server.sh` prints the path (not *No such file*
 ```
 sed -i 's/\r$//' $SRC/deployment/*.sh && grep -m1 "|Version|" $SRC/html/wiki/zzz_RemoteStoragePlugin.js
 ```
-Expected: `|Version|1.16.0|` (or newer). The `sed` removes Windows line endings, which
+Expected: `|Version|1.17.0|` (or newer). The `sed` removes Windows line endings, which
 would break the scripts.
 
 **D4 [SERVER] - Only if you got a Tailscale auth key (A5).** Enter it without showing it on
@@ -372,7 +372,7 @@ cd ~/tiddlyWiki/backend
 | F2 | `grep -E "^(NGINX_LISTEN\|PUBLIC_SERVER_URL)=" .env; ls -l .env` | `NGINX_LISTEN=127.0.0.1:8080,100.x.y.z:8080`, `PUBLIC_SERVER_URL=<WIKI_URL>`, and `-rw-------` | the right addresses; the settings file (it holds the database password) is readable only by you |
 | F3 | `ss -ltn \| grep 8080` | **only** `127.0.0.1:8080` and `100.x.y.z:8080` | the wiki is **not** on the public address |
 | F4 | `curl -s http://127.0.0.1:8080/wiki/download \| grep -A1 'title="RemoteStorageServerUrl"' \| tail -1` | `<pre><WIKI_URL></pre>` | the users' wiki file has the right server address built in |
-| F5 | `curl -s http://127.0.0.1:8080/wiki/download \| grep -m1 -o '\|Version\|[0-9.]*\|'` | `\|Version\|1.16.0\|` (same as D3) | the wiki file contains the current plugin |
+| F5 | `curl -s http://127.0.0.1:8080/wiki/download \| grep -m1 -o '\|Version\|[0-9.]*\|'` | `\|Version\|1.17.0\|` (same as D3) | the wiki file contains the current plugin |
 | F6 | `tools/run.sh tools/db_check.lua \| grep ALL` | `ALL ... PASSED` | the database tables and rules are correct |
 | F7 | `crontab -l \| sed -n '/>>> tiddlywiki/,/<<< tiddlywiki/p'` | 3 jobs: `@reboot ...startNginXBackground.sh`, `30 2 * * * ...backup_db.sh`, `0 0 * * * crontab -l ...` | start at boot, nightly backup, copy of the job list |
 | F8 | `cat /etc/logrotate.d/tiddlywiki \| head -3` | a path ending in `backend/logs/*.log {` | logs do not grow forever |
@@ -407,7 +407,7 @@ password from Part D. Expected: tabs *Users, Groups, Tiddlers, Join requests*.
    the Server URL is `<WIKI_URL>`, with "This address is built into this wiki file".
 4. **My account** -> log in as the admin -> `Logged in as admin`.
 
-**G6 - Automated tests. TRIAL SERVERS ONLY.** 321 tests of logins, tiddlers, groups and
+**G6 - Automated tests. TRIAL SERVERS ONLY.** 326 tests of logins, tiddlers, groups and
 admin functions. They create and delete test users, groups and tiddlers (names start with
 `zz`) and lock a test account on purpose. **Never run them on a server with real users'
 data.** Needs Node.js on your PC.
@@ -421,7 +421,7 @@ data.** Needs Node.js on your PC.
    ```
    node access-server/tests/run.js --url <WIKI_URL> --admin admin --password '<admin password>'
    ```
-   Expected last line: `ALL 321 TESTS PASSED (3 skipped)`.
+   Expected last line: `ALL 326 TESTS PASSED (3 skipped)`.
    *"Cannot log in as administrator"* means a wrong password. After 5 wrong tries that name is
    locked for 15 minutes: wait, or restart the server (Part I).
 
@@ -509,7 +509,13 @@ Log files rotate by themselves (from 30 MB, 10 old copies kept).
    Answer `y`. Expected last line: `[OK] Updated and running (...)`, with the backup paths.
 4. **Part E** (leave tmux, restart the server outside it), then **F1** and **G2**.
 5. If the plugin version changed (D3 shows a higher number): tell the users to update their
-   plugin. The download page `<WIKI_URL>/wiki/` explains how, under "Already have the wiki?".
+   wiki. The download page `<WIKI_URL>/wiki/` explains how, under "Already have the wiki?":
+   - plugin **1.17 or newer**: backstage (top right) -> **upgrade** -> **upgrade** -> **start**.
+     The wiki fetches the new version from this server and keeps the user's own tiddlers.
+     The browser may ask them to choose files (a backup copy, then their wiki file).
+   - **older plugin**: one last time by copy and paste (the download page shows how). After
+     that, every update is backstage -> upgrade.
+
    They must **not** download a new wiki file: their own tiddlers are in their old file.
 
 Something went wrong? `deployment/README.md`, section 6 (Rollback), uses the backups the
@@ -585,7 +591,7 @@ Copy this, fill it in while you go, and keep it with the server's documentation.
 | E restarted outside tmux | [ ] | |
 | F1-F9 server checks | [ ] | |
 | G1-G5 checks from the PC | [ ] | `<WIKI_URL>`: |
-| G6 321 tests (trial servers only) | [ ] | |
+| G6 326 tests (trial servers only) | [ ] | |
 | G7 survives logout | [ ] | |
 | G8 survives a reboot (optional) | [ ] | |
 | H first groups and users | [ ] | |

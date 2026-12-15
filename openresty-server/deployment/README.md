@@ -192,9 +192,15 @@ hand that file out.
 **A new plugin version:** the repository's `html/wiki/zzz_RemoteStoragePlugin.js` must be
 the same as the top-level `zzz_RemoteStoragePlugin.js` - copy it there whenever the plugin
 changes, before pushing. After the update (section 5), new downloads contain it; existing
-users update their own wiki as the download page explains (copy the plugin text into
-their tiddler `zzz_RemoteStoragePlugin`, save, reload). They must NOT download a new file
-for that: their own tiddlers live in their file.
+users update their own wiki as the download page explains:
+- plugin 1.17 or newer: backstage -> upgrade -> start. The wiki downloads
+  `<server>/wiki/download`, saves a backup copy of itself, and keeps the user's own
+  tiddlers; plugins (tag `systemConfig`) and `RemoteStorageServerUrl` come from the server.
+  That address is shown in backstage -> tweak ("Custom URI to download TiddlyWiki core
+  from"); an own address typed there wins.
+- older plugins (once, to get 1.17): copy the plugin text into their tiddler
+  `zzz_RemoteStoragePlugin`, save, reload.
+They must NOT download a new file for that: their own tiddlers live in their file.
 
 ## 4. Daily operation (on the server, `cd ~/tiddlyWiki/backend`)
 

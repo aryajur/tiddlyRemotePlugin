@@ -1,7 +1,7 @@
 /***
 |Name|zzz_RemoteStoragePlugin|
 |Description|Store tiddlers on a remote server instead of in the HTML file (loads after other plugins)|
-|Version|1.16.0|
+|Version|1.17.0|
 |Author|Assistant|
 |~CoreVersion|2.6.6|
 |Type|plugin|
@@ -9,7 +9,7 @@
 !!!!!Code
 ***/
 //{{{
-version.extensions.RemoteStoragePlugin = { major: 1, minor: 16, revision: 0, date: new Date(2026, 11, 3) };
+version.extensions.RemoteStoragePlugin = { major: 1, minor: 17, revision: 0, date: new Date(2026, 11, 14) };
 
 (function($) {
 
@@ -78,6 +78,8 @@ config.extensions.RemoteStorage.setUser = function(user) {
 	this.userGroups = user.groups || [];
 	this.isAdmin = !!user.isAdmin;
 	this.defaultGroup = user.defaultGroup || '';
+	// Edits are signed with the login name (see "Edits are signed with the login name")
+	if(typeof this.applyUserName === 'function') this.applyUserName();
 };
 
 config.extensions.RemoteStorage.saveSession = function() {
@@ -103,6 +105,8 @@ config.extensions.RemoteStorage.clearSession = function() {
 		localStorage.removeItem('RemoteStorage.authToken');
 		localStorage.removeItem('RemoteStorage.username');
 	}
+	// After a logout edits stay signed with the last user's name
+	if(typeof this.applyUserName === 'function') this.applyUserName();
 };
 
 // Show a message only once until the next login (search runs on every keystroke)
@@ -1305,6 +1309,12 @@ store.saveTiddler = function(title, newTitle, newBody, modifier, modified, tags,
 	var existingTiddler = store.fetchTiddler(oldTitle);
 	var wasRemote = existingTiddler && existingTiddler.isRemote();
 
+	// Sign the edit with the login name, whatever the username option says now. Only a
+	// signature of "the current user" is replaced: saves that keep another name on purpose
+	// (e.g. an updated system tiddler keeping its modifier) stay as they are.
+	var args = Array.prototype.slice.call(arguments);
+	config.extensions.RemoteStorage.signSaveArguments(args);
+
 	// Call the original saveTiddler to update the local store.
 	// TiddlyWiki's saveTiddler calls this.deleteTiddler(title) to replace the old version.
 	// That is a local replace, not a delete: the flag stops our deleteTiddler hook
@@ -1312,7 +1322,7 @@ store.saveTiddler = function(title, newTitle, newBody, modifier, modified, tags,
 	var result;
 	config.extensions.RemoteStorage.savingTiddler = true;
 	try {
-		result = originalSaveTiddler.apply(this, arguments);
+		result = originalSaveTiddler.apply(this, args);
 	} finally {
 		config.extensions.RemoteStorage.savingTiddler = false;
 	}
@@ -2164,6 +2174,8 @@ config.macros.remoteStorage = {
 					config.options.txtUserName, new Date(), builtInTiddler.tags, merge({}, builtInTiddler.fields));
 				displayMessage('The server address built into this wiki file was changed too - save the wiki');
 			}
+			// The upgrade address in backstage -> tweak follows the built-in address
+			if(typeof rs.applyUpgradeUrl === 'function') rs.applyUpgradeUrl();
 			config.extensions.RemoteStorage.apiKey = keyInput.value;
 			config.extensions.RemoteStorage.autoSync = autoSyncCheck.checked;
 			config.extensions.RemoteStorage.lazyLoading = lazyCheck.checked;
@@ -2290,6 +2302,171 @@ config.extensions.RemoteStorage.builtInServerUrl = function() {
 	if(rs.authToken) rs.clearSession();
 	rs.serverUrl = builtIn;
 	if(window.localStorage) localStorage.setItem('RemoteStorage.serverUrl', builtIn);
+})();
+
+//--
+//-- Edits are signed with the login name
+//--
+// TiddlyWiki signs every edit (modifier, creator) with the option txtUserName ("Username for
+// signing your edits"). In a wiki that uses a server with user logins this name is the
+// login name and cannot be changed by hand:
+//   - logged in: the login name; after a logout: the last user of this browser;
+//     never logged in yet: "(not logged in)"
+//   - the option is shown read-only (sidebar options, backstage -> tweak)
+//   - every save is signed with it, even if the option was changed some other way
+// The server signs remote tiddlers itself as well, so a name changed in the browser never
+// reaches shared tiddlers. Wikis without such a server keep the normal, editable option.
+config.extensions.RemoteStorage.NOT_LOGGED_IN_NAME = '(not logged in)';
+config.extensions.RemoteStorage.userNameLocked = function() {
+	return !!(this.username || this.lastUser || this.builtInServerUrl() ||
+		(this.serverInfo && this.serverInfo.authMode === 'users'));
+};
+config.extensions.RemoteStorage.signingName = function() {
+	return this.username || this.lastUser || this.NOT_LOGGED_IN_NAME;
+};
+// Put the signing name into the option and into option fields already on the page
+config.extensions.RemoteStorage.applyUserName = function() {
+	if(!this.userNameLocked()) return;
+	var name = this.signingName();
+	config.options.txtUserName = name;
+	var fields = $('input[option=txtUserName]');
+	if(fields && typeof fields.each === 'function') {
+		fields.each(function(i, el) { el.value = name; });
+	}
+};
+// store.saveTiddler arguments: (title, newTitle, newBody, modifier, modified, tags, fields,
+// clearChangeCount, created, creator). Replace modifier/creator when they are the current
+// value of the option (= "signed by the current user"). A Tiddler object as the first
+// argument is saved as it is (imports, programmatic saves).
+config.extensions.RemoteStorage.signSaveArguments = function(args) {
+	if(!this.userNameLocked() || args[0] instanceof Tiddler) return;
+	var current = config.options.txtUserName;
+	var name = this.signingName();
+	if(args[3] !== undefined && args[3] === current) args[3] = name;
+	if(args[9] !== undefined && args[9] === current) args[9] = name;
+	config.options.txtUserName = name;
+};
+// The option field for txtUserName is read-only while the name is locked
+(function() {
+	var types = config.macros.option && config.macros.option.types;
+	if(!types || !types.txt || typeof types.txt.create !== 'function' || types.txt.create.remoteStorageLocked) return;
+	var originalCreate = types.txt.create;
+	types.txt.create = function(place, type, opt, className, desc) {
+		var rs = config.extensions.RemoteStorage;
+		if(opt !== 'txtUserName' || !rs.userNameLocked()) return originalCreate.apply(this, arguments);
+		rs.applyUserName();
+		var field = originalCreate.apply(this, arguments);
+		if(field) {
+			field.readOnly = true;
+			field.value = rs.signingName();
+			field.title = 'Your edits are signed with your wiki login name. It changes when you log in as another user.';
+			field.onchange = function() { this.value = config.extensions.RemoteStorage.signingName(); return false; };
+		}
+		return field;
+	};
+	types.txt.create.remoteStorageLocked = true;
+})();
+config.extensions.RemoteStorage.applyUserName();
+
+//--
+//-- Update this wiki from the server (backstage -> upgrade)
+//--
+// TiddlyWiki's upgrade downloads a new wiki file, saves a backup copy of this one, saves the
+// new file over it and then brings this wiki's own tiddlers back from the backup.
+// A wiki with a built-in server address upgrades from that server's ready-made wiki
+// (<address>/wiki/download), so it also gets the newest plugin. The address is shown in
+// backstage -> tweak ("Custom URI to download TiddlyWiki core from (when upgrading)").
+// The plugin fills it in at every start and keeps it equal to the built-in address; it is
+// never stored. An own address typed there is stored by TiddlyWiki as usual and wins.
+config.extensions.RemoteStorage.upgradeSourceUrl = function() {
+	var builtIn = this.builtInServerUrl();
+	return builtIn ? builtIn + '/wiki/download' : '';
+};
+config.extensions.RemoteStorage.autoUpgradeUrl = '';   // the value the plugin put into the option
+config.extensions.RemoteStorage.applyUpgradeUrl = function() {
+	var url = this.upgradeSourceUrl();
+	var current = config.options.txtUpgradeCoreURI;
+	if(current && current !== this.autoUpgradeUrl) return;   // the user's own address
+	config.options.txtUpgradeCoreURI = url;
+	this.autoUpgradeUrl = url;
+	var fields = $('input[option=txtUpgradeCoreURI]');
+	if(fields && typeof fields.each === 'function') {
+		fields.each(function(i, el) { el.value = url; });
+	}
+};
+// After an upgrade these come from the server's file; for every other tiddler the
+// version in this wiki wins (the server's file also has starter tiddlers such as
+// SiteTitle or Welcome, which a user may have changed)
+config.extensions.RemoteStorage.serverWinsOnUpgrade = function(tiddler) {
+	if(!tiddler) return false;
+	if(tiddler.title === this.BUILT_IN_URL_TIDDLER) return true;
+	return !!(tiddler.tags && tiddler.tags.indexOf('systemConfig') !== -1);
+};
+(function() {
+	var rs = config.extensions.RemoteStorage;
+	var up = config.macros.upgrade;
+	if(up && typeof up.getSourceURL === 'function' && !up.getSourceURL.remoteStorage) {
+		var coreGetSourceURL = up.getSourceURL;
+		up.getSourceURL = function() {
+			rs.applyUpgradeUrl();
+			return config.options.txtUpgradeCoreURI || coreGetSourceURL.call(this);
+		};
+		up.getSourceURL.remoteStorage = true;
+		if(rs.upgradeSourceUrl()) {
+			up.wizardTitle = 'Update this wiki from the wiki server';
+			up.step1Title = 'Update this wiki from the wiki server';
+			up.step1Html = "This downloads the newest version of this wiki from " +
+				"<a href='%0' class='externalLink' target='_blank'>%1</a>: the TiddlyWiki core and the " +
+				"newest plugins. Your own tiddlers are kept. A backup copy of this file is saved first.<br><br>" +
+				"Save your changes before you start. The browser may ask you to choose files " +
+				"(where to save the backup, the backup to read back, this wiki file): follow its questions.";
+			up.step2Html_restore = "The wiki server has the same TiddlyWiki version (%0). " +
+				"Click 'start' to install the newest plugins and settings from the server.";
+		}
+	}
+	// TiddlyWiki calls upgradeFrom(backupPath) after loading the new file. Same as the core
+	// version, except that a tiddler in both files is taken from this wiki unless
+	// serverWinsOnUpgrade() says otherwise.
+	if(typeof window.upgradeFrom === 'function' && !window.upgradeFrom.remoteStorage) {
+		window.upgradeFrom = function(path) {
+			tw.io.loadFile(path, function(oldTw) {
+				var importStore = new TiddlyWiki();
+				importStore.importTiddlyWiki(oldTw);
+				importStore.forEachTiddler(function(title, tiddler) {
+					var fromServer = store.fetchTiddler(title);
+					if(!fromServer) {
+						store.addTiddler(tiddler);
+					} else if(!rs.serverWinsOnUpgrade(fromServer)) {
+						// TiddlyWiki's own delete: never a delete on the server
+						originalDeleteTiddler.call(store, title);
+						store.addTiddler(tiddler);
+					}
+				});
+				refreshDisplay();
+				saveChanges();
+				alert(config.messages.upgradeDone.format([formatVersion()]));
+				window.location = stripUpgradePartsFromURI(window.location.toString());
+			});
+		};
+		window.upgradeFrom.remoteStorage = true;
+	}
+	// Show the server's address in backstage -> tweak from the start
+	rs.applyUpgradeUrl();
+	// TiddlyWiki stores every option that differs from its default in its options cookie
+	// whenever any option is saved. Values set by this plugin (the upgrade address, the
+	// login name) are not stored: they are set again at every start, follow a changed
+	// server address or login, and do not reach other wiki files that share the cookie.
+	if(typeof tw !== 'undefined' && tw.options && typeof tw.options.hasDefaultValue === 'function' &&
+			!tw.options.hasDefaultValue.remoteStorage) {
+		var coreHasDefaultValue = tw.options.hasDefaultValue;
+		tw.options.hasDefaultValue = function(name) {
+			if(name === 'txtUpgradeCoreURI' && rs.autoUpgradeUrl &&
+					config.options.txtUpgradeCoreURI === rs.autoUpgradeUrl) return true;
+			if(name === 'txtUserName' && rs.userNameLocked()) return true;
+			return coreHasDefaultValue.apply(this, arguments);
+		};
+		tw.options.hasDefaultValue.remoteStorage = true;
+	}
 })();
 
 // Add to backstage

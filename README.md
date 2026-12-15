@@ -50,6 +50,12 @@ Three layers decide who sees what:
   is refused instead of overwriting their work.
 - Changes made while the PC has no network connection are queued and sent when it is back.
 - The server address is built into the downloaded wiki file, so users do not have to type it.
+- **Edits are signed with the login name:** "modified by" and "created by" always show the
+  user who logged in; the name cannot be changed by hand (after a logout: the last user;
+  before the first login: "(not logged in)"). The server signs shared tiddlers itself.
+- **Updates from the server:** backstage -> *upgrade* fetches the newest wiki version
+  (plugins included) from the wiki server and keeps your own tiddlers. The address is
+  pre-set in backstage -> *tweak* ("Custom URI to download TiddlyWiki core from").
 
 **For administrators (admin panel at `/admin`)**
 - **Users:** create, disable, reset passwords, make administrators, set groups and default group.

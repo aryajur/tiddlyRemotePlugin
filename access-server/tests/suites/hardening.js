@@ -3,6 +3,8 @@
  *   - edit-conflict detection (tiddler "revision")
  *   - users change their own password (PUT /api/me/password)
  *   - limit on failed logins (username locked after LOGIN_MAX_FAILURES wrong passwords)
+ *   - signed edits: modifier/creator of a saved tiddler are set by the server
+ *     (only if /health lists "signedEdits"; otherwise SKIPPED)
  *
  * Runs only against a server whose /health lists these "features" (the OpenResty server);
  * the Node reference server does not have them, so there the suite is SKIPPED.
@@ -12,7 +14,7 @@
 const GROUP = 'zz-h';
 const RUN = Date.now().toString(36).slice(-6);
 const LOCK_USER = 'zz_h_lock' + RUN, OTHER_USER = 'zz_h_oth' + RUN, PW_USER = 'zz_h_pw' + RUN, GHOST = 'zz_h_gh' + RUN;
-const TITLES = ['zz_h_rev', 'zz_h_new'];
+const TITLES = ['zz_h_rev', 'zz_h_new', 'zz_h_sig'];
 
 async function run(t) {
 	const { check, enc } = t;
@@ -60,6 +62,27 @@ async function run(t) {
 	check('a NEW tiddler with a revision in the request: stored, revision 1', r.status === 200 && r.data.tiddler.revision === 1, r.json);
 	r = await call('GET', '/api/tiddlers/zz_h_new', admin);
 	check('"revision" is never stored as a tiddler property', r.data && r.data.revision === 1 && !(r.data.extra), r.data);
+
+	// ================= signed edits (modifier / creator set by the server) =================
+	if (features.indexOf('signedEdits') === -1) {
+		t.skip('signed edits', 'this server does not sign edits itself');
+	} else {
+		const ADMIN = t.config.admin.toLowerCase();
+		r = await call('PUT', '/api/tiddlers/zz_h_sig', admin, { text: 'v1', groups: [GROUP], modifier: 'mallory', creator: 'mallory' });
+		check('signed edits: a NEW tiddler is signed by the logged-in user, not the name sent', r.status === 200 &&
+			r.data.tiddler.modifier === ADMIN && r.data.tiddler.creator === ADMIN, r.json);
+		r = await call('GET', '/api/tiddlers/zz_h_sig', admin);
+		check('signed edits: stored like that (modifier and creator)', r.data && r.data.modifier === ADMIN && r.data.creator === ADMIN, r.data);
+		const member = await t.login(OTHER_USER, OTHER_USER + '-pass');
+		r = await call('PUT', '/api/tiddlers/zz_h_sig', member, { text: 'v2 by member', modifier: ADMIN, creator: OTHER_USER });
+		check('signed edits: another member\'s edit is signed with THEIR name; the creator stays', r.status === 200 &&
+			r.data.tiddler.modifier === OTHER_USER && r.data.tiddler.creator === ADMIN, r.json);
+		r = await call('GET', '/api/tiddlers', member);
+		const sig = Array.isArray(r.data) && r.data.find(x => x.title === 'zz_h_sig');
+		check('signed edits: the list shows the real modifier', !!sig && sig.modifier === OTHER_USER, sig);
+		r = await call('PUT', '/api/tiddlers/zz_h_sig', admin, { text: 'v3', revision: 1 });
+		check('signed edits: a conflict names the real last editor', r.status === 409 && r.msg.indexOf(OTHER_USER) !== -1, r.json);
+	}
 
 	// ================= own password change =================
 	const s1 = await t.login(PW_USER, PW_USER + '-pass');

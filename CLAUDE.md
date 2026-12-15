@@ -42,7 +42,7 @@ openresty-server/                 THE server (deployed as ~/tiddlyWiki/backend)
   tools/                          admin_password, backup_db, db_check, acl_check, crypto_check, make_wiki_base
   deployment/                     deploy_server, update_server, setup_tailscale, copy_repository,
                                   install_openresty, install_crontab, logrotate template, README (ops reference)
-access-server/tests/              321 API tests (run.js + suites/), used against any server URL
+access-server/tests/              326 API tests (run.js + suites/), used against any server URL
 access-server/ (rest)             earlier Node.js prototype of the same API - reference only, not deployed
 remote-server-example/, test/     original example server and a dev test wiki - not used
 ```
@@ -118,7 +118,22 @@ history: the nightly backup is the only way back.
 - **Server address:** the tiddler `RemoteStorageServerUrl` (built in by `/wiki/download`)
   wins over localStorage. Changing the URL in the panel also rewrites that tiddler.
 - **Feature detection:** `/health` reports features (`revisions`, `passwordChange`,
-  `loginLimit`, ...). The plugin enables those parts only when the server has them.
+  `loginLimit`, `signedEdits`). The plugin enables those parts only when the server has them.
+- **Signed edits:** in a wiki with a login server (built-in address, a login, a remembered
+  `lastUser`, or `authMode` `users`) the option `txtUserName` is the login name (after a
+  logout the last user; before the first login `(not logged in)`), set in memory only. Its
+  option field (sidebar, backstage -> tweak) is read-only (`config.macros.option.types.txt.create`
+  wrapper). The `store.saveTiddler` override replaces modifier/creator arguments equal to the
+  current option value (`signSaveArguments`); Tiddler objects are saved unchanged. The
+  server ignores the names sent and sets `modifier` = logged-in user, `creator` = first
+  storer (`handlers/tiddlers.lua`).
+- **Upgrade from the server:** with a built-in address, the plugin fills the option
+  `txtUpgradeCoreURI` (tweak "Custom URI to download TiddlyWiki core from") with
+  `<address>/wiki/download` at start and in `getSourceURL` (`applyUpgradeUrl`); an own value
+  typed there wins. Plugin-set values of `txtUpgradeCoreURI` and the locked `txtUserName`
+  are kept out of TiddlyWiki's options cookie (`tw.options.hasDefaultValue` wrapper). The plugin
+  replaces `window.upgradeFrom`: a tiddler in both files keeps the user's version, except
+  `systemConfig` tiddlers and `RemoteStorageServerUrl`, which come from the server.
 - **localStorage keys:** `RemoteStorage.serverUrl`, `.authToken`, `.username`, `.lastUser`,
   `.pendingChanges`, `.autoSync`, `.lazyLoading`, `.searchRemote`, `.cacheTimeout`, `.apiKey`.
 - **Offline queue:** used when the browser reports offline (`navigator.onLine`). A server
@@ -163,7 +178,7 @@ Deployment rewrites `nginx.conf`: listen addresses from `NGINX_LISTEN`, `lua_cod
 
 | What | Command | Notes |
 |---|---|---|
-| API tests (321) | `node access-server/tests/run.js --url http://localhost:8080 --admin admin --password '<pw>'` | creates and deletes `zz*` users, groups and tiddlers: **never against a server with real data**. `--list`, `--only <suite>` |
+| API tests (326) | `node access-server/tests/run.js --url http://localhost:8080 --admin admin --password '<pw>'` | creates and deletes `zz*` users, groups and tiddlers: **never against a server with real data**. `--list`, `--only <suite>` |
 | Database check | `openresty-server/tools/run.sh tools/db_check.lua` | changes are rolled back |
 | Access rules | `openresty-server/tools/run.sh tools/acl_check.lua` | no database needed |
 | Password hashes | `openresty-server/tools/run.sh tools/crypto_check.lua` | |

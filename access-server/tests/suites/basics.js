@@ -54,7 +54,10 @@ async function run(t) {
 	r = await call('PUT', '/api/tiddlers/zz_b_one', { body: { title: 'ignored', text: 'papaya77 first', tags: [], fields: { 'remote.storage': 'true' } } });
 	check('PUT create: 200 envelope, success true', r.status === 200 && isEnvelope(r, 'OK', 200) && r.data.success === true, r.json);
 	check('PUT: title taken from the URL', !!r.data && r.data.tiddler.title === 'zz_b_one', r.data);
-	check('PUT: default modifier "RemoteStorage" and modified set', !!r.data && r.data.tiddler.modifier === 'RemoteStorage' && !!r.data.tiddler.modified, r.data);
+	// A server with "signedEdits" signs with the logged-in user; others use "RemoteStorage"
+	const signed = users && ((t.health && t.health.features) || []).indexOf('signedEdits') !== -1;
+	const expectedModifier = signed ? t.config.admin.toLowerCase() : 'RemoteStorage';
+	check('PUT: modifier "' + expectedModifier + '" and modified set', !!r.data && r.data.tiddler.modifier === expectedModifier && !!r.data.tiddler.modified, r.data);
 
 	// ---- get ----
 	r = await call('GET', '/api/tiddlers/zz_b_one');
