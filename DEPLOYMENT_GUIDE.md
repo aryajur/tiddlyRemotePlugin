@@ -32,6 +32,7 @@ private **Tailscale** network can reach. No prior knowledge of the project is ne
 - [Part I - Everyday commands](#part-i---everyday-commands)
 - [Part J - Update to a new version](#part-j---update-to-a-new-version)
 - [Part K - Remove everything (start over)](#part-k---remove-everything-start-over)
+- [Part L - Use the company's own address (optional)](#part-l---use-the-companys-own-address-optional)
 - [Problems and fixes](#problems-and-fixes)
 - [Record sheet](#record-sheet)
 
@@ -94,7 +95,8 @@ Every `<...>` in this guide is a placeholder. Write your values in the last colu
 | `<ZIPFOLDER>` | The **folder** inside the zip = `<ZIP>` without `.zip` | Part C4 shows it (`ls ~/tiddlyWiki-src`) | `tiddlyRemotePlugin-main` | |
 | `<TS_NAME>` | The server's name inside Tailscale. You **choose** it in Part D (lower-case letters, digits, `-`) | Later: Tailscale console -> Machines, or **[SERVER]** `tailscale status` (first line) | `wiki` | |
 | `<TAILNET>` | Your tailnet's DNS name | Tailscale console -> **DNS** -> "Tailnet name" (Part A3) | `tail1234.ts.net` | |
-| `<WIKI_URL>` | The wiki's address for everybody: `http://<TS_NAME>.<TAILNET>:8080` | Printed at the end of the deploy. Later: **[SERVER]** `grep PUBLIC_SERVER_URL ~/tiddlyWiki/backend/.env` | `http://wiki.tail1234.ts.net:8080` | |
+| `<WIKI_URL>` | The wiki's address for everybody: `http://<TS_NAME>.<TAILNET>:8080`, or `http://<OWN_NAME>:8080` after Part L | Printed at the end of the deploy. Later: **[SERVER]** `grep PUBLIC_SERVER_URL ~/tiddlyWiki/backend/.env` | `http://wiki.tail1234.ts.net:8080` | |
+| `<OWN_NAME>` | Optional: the company's own name for the wiki (Part L) | Whoever manages the company domain creates it | `wiki.example.com` | |
 | PostgreSQL admin password | Password of the database admin user `postgres` | Ask the server owner. On a new server you set it yourself (Part B5) | - | (do not write it here) |
 | Wiki admin password | The wiki administrator's password. You **choose** it in Part D | At least 8 characters, long, not used anywhere else. Store it in a password manager | - | (do not write it here) |
 
@@ -548,6 +550,73 @@ To install again, start at **Part C** (and Part B checks if anything changed).
 
 ---
 
+## Part L - Use the company's own address (optional)
+
+**Why:** the deploy builds the Tailscale name (`http://<TS_NAME>.<TAILNET>:8080`) into every
+downloaded wiki file; the upgrade (backstage -> upgrade) and the address shown in backstage ->
+tweak use it too. A company name such as `wiki.example.com` stays the same when the server is
+renamed, moved to another tailnet or replaced: then only its DNS entry changes and every
+wiki file keeps working. **Best done before users download their wikis.**
+
+No code changes. One line in `.env` and a restart; it can be undone (L8).
+
+**L1 [whoever manages the company domain]** Create a DNS **A record** `<OWN_NAME>` pointing to
+the server's Tailscale address `100.x.y.z` (**[SERVER]** `tailscale ip -4`). It works only on
+PCs in the tailnet, like the Tailscale name. Keep `http://` and `:8080` (the server has no
+`https`).
+
+**L2 [PC-Browser]** On **every** user's PC (Tailscale on): open `http://<OWN_NAME>:8080/health`.
+Expected: JSON with `"database":"ok"`. If it fails on any PC, stop here and keep the
+Tailscale name until the DNS entry works there.
+
+**L3 [SERVER]** In a normal SSH session (not tmux), keep a copy of the settings file
+(`-p` keeps it readable only by you; it holds the database password):
+```
+cd ~/tiddlyWiki/backend && cp -p .env .env.before_url_change
+```
+
+**L4 [SERVER]** Set the address (no slash at the end):
+```
+sed -i 's|^PUBLIC_SERVER_URL=.*|PUBLIC_SERVER_URL=http://<OWN_NAME>:8080|' .env
+```
+
+**L5 [SERVER]** Check. Expected: `PUBLIC_SERVER_URL=http://<OWN_NAME>:8080`
+```
+grep ^PUBLIC_SERVER_URL= .env
+```
+
+**L6 [SERVER]** Restart. Expected: `Nginx stopped.`, then `Started (PID ...)`
+```
+./stopNginX.sh && ./startNginXBackground.sh
+```
+
+**L7 [SERVER]** Check the address built into new downloads. Expected: `<pre>http://<OWN_NAME>:8080</pre>`
+```
+curl -s http://127.0.0.1:8080/wiki/download | grep -A1 'title="RemoteStorageServerUrl"' | tail -1
+```
+
+From now on `<WIKI_URL>` is `http://<OWN_NAME>:8080`: write it in section 1 and send it to the users.
+
+**L8 - Undo** **[SERVER]**:
+```
+cp -p .env.before_url_change .env && ./stopNginX.sh && ./startNginXBackground.sh
+```
+
+**Wikis downloaded before the change** still have the old address built in. They keep
+working as long as that name works. To move one to the new address (each user, once):
+backstage -> **remote storage** -> Server URL `http://<OWN_NAME>:8080` -> **Save Settings** ->
+log in again -> save the wiki. Afterwards backstage -> **tweak** shows
+`http://<OWN_NAME>:8080/wiki/download` as the upgrade address.
+
+**Remember:**
+- An update (Part J) keeps `.env`, so the address stays.
+- Running `setup_tailscale.sh` or `deploy_server.sh` again writes the Tailscale name back into
+  `PUBLIC_SERVER_URL`: repeat L3-L7 afterwards.
+- Moving to a new server: point `<OWN_NAME>` to the new server's `100.x.y.z` address (L1) and
+  do L3-L7 there. The users change nothing.
+
+---
+
 ## Problems and fixes
 
 | Symptom | Cause | Fix |
@@ -565,6 +634,8 @@ To install again, start at **Part C** (and Part B checks if anything changed).
 | Wiki stops answering after you log out | the server was started inside tmux | Part E |
 | `<WIKI_URL>` does not load, but F1 works | your PC's Tailscale is off, or logged in to another account | tray icon: *Connected*, same account as the server; G1 |
 | Name does not resolve, but `http://100.x.y.z:8080` works | MagicDNS is off | A3 |
+| `http://<OWN_NAME>:8080` does not load, the Tailscale name does | the DNS entry is missing or wrong | Part L1; until fixed, use the Tailscale name |
+| New downloads have the Tailscale name again instead of `<OWN_NAME>` | `setup_tailscale.sh` or `deploy_server.sh` was run again | Part L3-L7 |
 | Admin panel: *Cannot log in* | wrong password, or locked after 5 tries | forgotten: `tools/admin_password.sh admin`. Locked: wait 15 minutes, or restart the server (Part I) |
 | Wiki: *Cannot reach the server* | Tailscale off on that PC, or the server stopped | tray icon; Part I "Is it running?" |
 | A summary line is not `ok` | see the `[ERROR]`/`[WARN]` line above it | logs: `~/tiddlyWiki/deployment.log`, `~/tiddlyWiki/migrate.log`, `~/tiddlyWiki/backend/logs/error.log` |
@@ -595,3 +666,4 @@ Copy this, fill it in while you go, and keep it with the server's documentation.
 | G7 survives logout | [ ] | |
 | G8 survives a reboot (optional) | [ ] | |
 | H first groups and users | [ ] | |
+| L own address (optional) | [ ] | `<OWN_NAME>`: |

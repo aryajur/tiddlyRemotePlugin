@@ -176,7 +176,9 @@ Wiki: http://internal.<your-tailnet>.ts.net:8080/wiki/
 Your username: anna     First password: <...>  (change it after the first login)
 ```
 
-**Which address is built in:** `PUBLIC_SERVER_URL` in `.env` (set by `setup_tailscale.sh`);
+**Which address is built in:** `PUBLIC_SERVER_URL` in `.env` (set by `setup_tailscale.sh`, or
+by hand to a company DNS name: `DEPLOYMENT_GUIDE.md` Part L; `setup_tailscale.sh` and
+`deploy_server.sh` overwrite it);
 if it is empty, the address the browser used to download. So, without `PUBLIC_SERVER_URL`,
 a file downloaded through the SSH tunnel would contain `http://localhost:8080` - do not
 hand that file out.
@@ -259,7 +261,7 @@ into their wiki file (they save the wiki afterwards).
 | `NGINX_LISTEN` | where nginx listens, ADDRESS:PORT separated by COMMAS: `127.0.0.1:8080` and, with Tailscale, `100.x.y.z:8080`. A bare port or `0.0.0.0` is refused. After a change: `bash $SRC/deployment/copy_repository.sh --config-only`, then `./stopNginX.sh` and `./startNginXBackground.sh` |
 | `DB_*` | the database login written by deploy_server.sh |
 | `BACKUP_KEEP_DAYS` | days the nightly backups are kept |
-| `PUBLIC_SERVER_URL` | address built into downloaded wikis (section 3a); written by `setup_tailscale.sh` |
+| `PUBLIC_SERVER_URL` | address built into downloaded wikis (section 3a); written by `setup_tailscale.sh`. A company name instead: `DEPLOYMENT_GUIDE.md` Part L |
 | `WIKI_FILE_NAME` | file name of the downloaded wiki (default `Muhoort-Wiki.html`) |
 | everything else | as in development (see the server README) |
 
