@@ -28,12 +28,13 @@
   Tailscale must be running on your PC whenever you use the wiki.</p>
 
   <h2>Already have the wiki? Update it</h2>
-  <p>When the administrator announces a new version, open your wiki and save any changes first. Then:</p>
+  <p>When the administrator announces a new version, open your wiki. Then:</p>
   <ul>
-    <li><b>Plugin 1.17 or newer</b> (backstage &rarr; <i>plugins</i> shows the version of
+    <li><b>Plugin 1.17.1 or newer</b> (backstage &rarr; <i>plugins</i> shows the version of
         <code>zzz_RemoteStoragePlugin</code>): open the backstage (top right) &rarr; <i>upgrade</i>
-        &rarr; <i>upgrade</i> &rarr; <i>start</i>. The browser may ask you to choose files (a backup copy,
-        then your wiki file): follow its questions. Your own tiddlers are kept.</li>
+        &rarr; <i>upgrade</i> &rarr; <i>start</i>. If the browser asks for a file, choose <b>this same wiki
+        file</b> and allow saving. One backup copy goes to your downloads folder. Your own tiddlers are
+        kept, and the wiki reloads with the new version.</li>
     <li><b>Older plugin</b> (once): open <a href="zzz_RemoteStoragePlugin.js">the current plugin</a>, select all
         its text and copy it. In your wiki open the tiddler <code>zzz_RemoteStoragePlugin</code>, click
         <i>edit</i>, replace its whole text with the copied text, click <i>done</i>, save the wiki and

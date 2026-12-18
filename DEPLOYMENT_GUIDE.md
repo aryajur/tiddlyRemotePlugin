@@ -270,7 +270,7 @@ Check: `ls $SRC/deployment/deploy_server.sh` prints the path (not *No such file*
 ```
 sed -i 's/\r$//' $SRC/deployment/*.sh && grep -m1 "|Version|" $SRC/html/wiki/zzz_RemoteStoragePlugin.js
 ```
-Expected: `|Version|1.17.0|` (or newer). The `sed` removes Windows line endings, which
+Expected: `|Version|1.17.1|` (or newer). The `sed` removes Windows line endings, which
 would break the scripts.
 
 **D4 [SERVER] - Only if you got a Tailscale auth key (A5).** Enter it without showing it on
@@ -374,7 +374,7 @@ cd ~/tiddlyWiki/backend
 | F2 | `grep -E "^(NGINX_LISTEN\|PUBLIC_SERVER_URL)=" .env; ls -l .env` | `NGINX_LISTEN=127.0.0.1:8080,100.x.y.z:8080`, `PUBLIC_SERVER_URL=<WIKI_URL>`, and `-rw-------` | the right addresses; the settings file (it holds the database password) is readable only by you |
 | F3 | `ss -ltn \| grep 8080` | **only** `127.0.0.1:8080` and `100.x.y.z:8080` | the wiki is **not** on the public address |
 | F4 | `curl -s http://127.0.0.1:8080/wiki/download \| grep -A1 'title="RemoteStorageServerUrl"' \| tail -1` | `<pre><WIKI_URL></pre>` | the users' wiki file has the right server address built in |
-| F5 | `curl -s http://127.0.0.1:8080/wiki/download \| grep -m1 -o '\|Version\|[0-9.]*\|'` | `\|Version\|1.17.0\|` (same as D3) | the wiki file contains the current plugin |
+| F5 | `curl -s http://127.0.0.1:8080/wiki/download \| grep -m1 -o '\|Version\|[0-9.]*\|'` | `\|Version\|1.17.1\|` (same as D3) | the wiki file contains the current plugin |
 | F6 | `tools/run.sh tools/db_check.lua \| grep ALL` | `ALL ... PASSED` | the database tables and rules are correct |
 | F7 | `crontab -l \| sed -n '/>>> tiddlywiki/,/<<< tiddlywiki/p'` | 3 jobs: `@reboot ...startNginXBackground.sh`, `30 2 * * * ...backup_db.sh`, `0 0 * * * crontab -l ...` | start at boot, nightly backup, copy of the job list |
 | F8 | `cat /etc/logrotate.d/tiddlywiki \| head -3` | a path ending in `backend/logs/*.log {` | logs do not grow forever |
@@ -503,7 +503,8 @@ Log files rotate by themselves (from 30 MB, 10 old copies kept).
 1. **Part C** again with the new zip (C1-C4).
 2. **[SERVER]** in tmux (`tmux new -s update`), repeat **D2** and **D3** (SRC and the `sed` line).
 3. **[SERVER]** run the update. It backs up the database and the current files first, stops
-   the server for a few seconds, copies the new files (`.env` and logs are kept), runs new
+   the server for a few seconds, copies the new files (`.env`, logs and the wiki file for
+   users, `html/wiki/base.html`, are kept), runs new
    database changes and starts the server again:
    ```
    bash $SRC/deployment/update_server.sh
@@ -512,13 +513,18 @@ Log files rotate by themselves (from 30 MB, 10 old copies kept).
 4. **Part E** (leave tmux, restart the server outside it), then **F1** and **G2**.
 5. If the plugin version changed (D3 shows a higher number): tell the users to update their
    wiki. The download page `<WIKI_URL>/wiki/` explains how, under "Already have the wiki?":
-   - plugin **1.17 or newer**: backstage (top right) -> **upgrade** -> **upgrade** -> **start**.
+   - plugin **1.17.1 or newer**: backstage (top right) -> **upgrade** -> **upgrade** -> **start**.
      The wiki fetches the new version from this server and keeps the user's own tiddlers.
-     The browser may ask them to choose files (a backup copy, then their wiki file).
-   - **older plugin**: one last time by copy and paste (the download page shows how). After
+     If the browser asks for a file, they choose their own wiki file; one backup copy goes
+     to their downloads folder.
+   - **older plugin** (also 1.17.0): one last time by copy and paste (the download page shows how). After
      that, every update is backstage -> upgrade.
 
    They must **not** download a new wiki file: their own tiddlers are in their old file.
+
+**To give every user a new TiddlyWiki plugin** (not a server update): change
+`html/wiki/base.html` on the server - `deployment/README.md`, section 3a, "Changing things".
+Updates keep that file.
 
 Something went wrong? `deployment/README.md`, section 6 (Rollback), uses the backups the
 update printed.

@@ -162,8 +162,8 @@ The server hands out a ready-made wiki file, so users install nothing but Tailsc
 | `<server>/wiki/download` | the wiki file `Muhoort-Wiki.html`, built at every download |
 | `<server>/wiki/zzz_RemoteStoragePlugin.js` | the current plugin, to update existing wikis |
 
-The downloaded file = `html/wiki/base.html` (empty TiddlyWiki Classic 2.10 with
-ContinuousSavingPlugin and SearchOptionsPlugin) + the current plugin + the tiddler
+The downloaded file = `html/wiki/base.html` (TiddlyWiki Classic 2.10 with
+ContinuousSavingPlugin, SearchOptionsPlugin and any plugins the company added) + the current plugin + the tiddler
 `RemoteStorageServerUrl` holding the server address + the starter tiddlers in
 `html/wiki/tiddlers/*.tid` (Welcome, SiteTitle, ...; `%%SERVER_URL%%` in them becomes the
 address). The plugin (1.16+) takes the Server URL from that tiddler, so users never type
@@ -184,9 +184,25 @@ a file downloaded through the SSH tunnel would contain `http://localhost:8080` -
 hand that file out.
 
 **Changing things:**
+- Plugins and other tiddlers every user should get (e.g. a table of contents macro): change
+  `~/tiddlyWiki/backend/html/wiki/base.html` **on the server**. It is the master copy:
+  `update_server.sh` keeps it (and says so). New downloads have the change at once; existing
+  users get it with backstage -> upgrade. How:
+  1. download a fresh wiki from `<server>/wiki/` and open it. Do not log in: the file must
+     hold no one's own tiddlers;
+  2. add or change the plugins, save, and check for private text and passwords - everybody
+     who can open `/wiki/` gets this file;
+  3. back up the old one: `cp -p ~/tiddlyWiki/backend/html/wiki/base.html ~/base.html.old`,
+     then copy the saved file over it (from the PC: `scp`). No restart needed.
+
+  The old copies of the remote storage plugin and the server address in that file do no harm:
+  the server leaves them out and adds the current ones.
+  Keep a copy of the file in the repository too: a NEW server starts with the repository's.
+  To replace the server's file with the repository's: `update_server.sh --new-wiki-base`.
 - Welcome text, wiki title: edit `html/wiki/tiddlers/*.tid` in the repository (format:
   `title: X`, optional `tags: a b`, an empty line, then the text); takes effect with the
-  next update (section 5), no restart needed for the files themselves.
+  next update (section 5), no restart needed for the files themselves. If `base.html` has a
+  tiddler with the same title, that one is used: then change it there.
 - File name: `WIKI_FILE_NAME` in `.env` (stop + start).
 - TiddlyWiki core or helper plugins: make a new base (WSL or the server, inside `openresty-server`):
   `resty tools/make_wiki_base.lua <a wiki file> html/wiki/base.html --keep ContinuousSavingPlugin,SearchOptionsPlugin`
@@ -195,12 +211,14 @@ hand that file out.
 the same as the top-level `zzz_RemoteStoragePlugin.js` - copy it there whenever the plugin
 changes, before pushing. After the update (section 5), new downloads contain it; existing
 users update their own wiki as the download page explains:
-- plugin 1.17 or newer: backstage -> upgrade -> start. The wiki downloads
-  `<server>/wiki/download`, saves a backup copy of itself, and keeps the user's own
-  tiddlers; plugins (tag `systemConfig`) and `RemoteStorageServerUrl` come from the server.
+- plugin 1.17.1 or newer: backstage -> upgrade -> start. The wiki fetches
+  `<server>/wiki/download`, downloads one backup copy of itself and writes the new version
+  into the user's own file (the browser asks for that file at most once). The user's own
+  tiddlers are kept; plugins (tag `systemConfig`) and `RemoteStorageServerUrl` come from the
+  server, and tiddlers the user does not have are added. If saving fails or is cancelled, the file stays as it was.
   That address is shown in backstage -> tweak ("Custom URI to download TiddlyWiki core
   from"); an own address typed there wins.
-- older plugins (once, to get 1.17): copy the plugin text into their tiddler
+- older plugins, also 1.17.0 (once, to get 1.17.1): copy the plugin text into their tiddler
   `zzz_RemoteStoragePlugin`, save, reload.
 They must NOT download a new file for that: their own tiddlers live in their file.
 
@@ -231,7 +249,7 @@ Get the new code as in section 1 (Method A: the new zip from `main`), then:
 bash $SRC/deployment/update_server.sh
 ```
 It backs up the database and the current server files, stops the server, copies the new
-files (`.env`, logs and the Tailscale setting kept), runs new migrations, starts it and
+files (`.env`, logs, the Tailscale setting and `html/wiki/base.html` kept), runs new migrations, starts it and
 checks `/health`. The wiki is unavailable for a few seconds.
 
 ## 6. Rollback

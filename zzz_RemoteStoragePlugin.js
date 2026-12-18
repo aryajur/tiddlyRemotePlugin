@@ -1,7 +1,7 @@
 /***
 |Name|zzz_RemoteStoragePlugin|
 |Description|Store tiddlers on a remote server instead of in the HTML file (loads after other plugins)|
-|Version|1.17.0|
+|Version|1.17.1|
 |Author|Assistant|
 |~CoreVersion|2.6.6|
 |Type|plugin|
@@ -9,7 +9,7 @@
 !!!!!Code
 ***/
 //{{{
-version.extensions.RemoteStoragePlugin = { major: 1, minor: 17, revision: 0, date: new Date(2026, 11, 14) };
+version.extensions.RemoteStoragePlugin = { major: 1, minor: 17, revision: 1, date: new Date(2026, 11, 18) };
 
 (function($) {
 
@@ -2371,8 +2371,6 @@ config.extensions.RemoteStorage.applyUserName();
 //--
 //-- Update this wiki from the server (backstage -> upgrade)
 //--
-// TiddlyWiki's upgrade downloads a new wiki file, saves a backup copy of this one, saves the
-// new file over it and then brings this wiki's own tiddlers back from the backup.
 // A wiki with a built-in server address upgrades from that server's ready-made wiki
 // (<address>/wiki/download), so it also gets the newest plugin. The address is shown in
 // backstage -> tweak ("Custom URI to download TiddlyWiki core from (when upgrading)").
@@ -2417,14 +2415,15 @@ config.extensions.RemoteStorage.serverWinsOnUpgrade = function(tiddler) {
 			up.step1Title = 'Update this wiki from the wiki server';
 			up.step1Html = "This downloads the newest version of this wiki from " +
 				"<a href='%0' class='externalLink' target='_blank'>%1</a>: the TiddlyWiki core and the " +
-				"newest plugins. Your own tiddlers are kept. A backup copy of this file is saved first.<br><br>" +
-				"Save your changes before you start. The browser may ask you to choose files " +
-				"(where to save the backup, the backup to read back, this wiki file): follow its questions.";
+				"newest plugins. Your own tiddlers are kept.<br><br>" +
+				"One backup copy of this file goes to your downloads folder. If the browser asks for a file, " +
+				"choose <b>this same wiki file</b> and allow saving.";
 			up.step2Html_restore = "The wiki server has the same TiddlyWiki version (%0). " +
 				"Click 'start' to install the newest plugins and settings from the server.";
 		}
 	}
-	// TiddlyWiki calls upgradeFrom(backupPath) after loading the new file. Same as the core
+	// Only used when TiddlyWiki's own upgrade ran (no built-in address, or plugin 1.17.0):
+	// it calls upgradeFrom(backupPath) after loading the new file. Same as the core
 	// version, except that a tiddler in both files is taken from this wiki unless
 	// serverWinsOnUpgrade() says otherwise.
 	if(typeof window.upgradeFrom === 'function' && !window.upgradeFrom.remoteStorage) {
@@ -2467,6 +2466,187 @@ config.extensions.RemoteStorage.serverWinsOnUpgrade = function(tiddler) {
 		};
 		tw.options.hasDefaultValue.remoteStorage = true;
 	}
+})();
+
+// ---- The upgrade itself, for a wiki with a built-in address ----
+// TiddlyWiki's own upgrade writes files with window.saveFile. Chrome and Edge do not allow
+// that: the new file became a download ("Muhoort-Wiki (1).html") without the user's
+// tiddlers. Here the new file is put together in the open page and written into the user's
+// own wiki file through the browser's file access (the same file handle "save changes" of
+// ContinuousSavingPlugin uses). The user picks the file at most once.
+// Order: choose and check the file -> one backup download -> merge -> write -> reload.
+// The browser replaces the file only when everything is written, so a failed or cancelled
+// upgrade leaves it as it was.
+config.extensions.RemoteStorage.upgradeText = {
+	openEditors: 'Some tiddlers are still open for editing. Finish (done) or cancel them first, then upgrade.',
+	nothingChanged: 'Nothing changed: your wiki file is as it was.',
+	cancelled: 'No file was chosen, or the browser was not allowed to save it.',
+	badDownload: 'The downloaded file is not a TiddlyWiki file.',
+	notAWiki: 'The chosen file is not a TiddlyWiki file: ',
+	wrongFile: 'You chose "%0", but this wiki is "%1". Please choose "%1".',
+	noBackup: 'The backup copy could not be saved.',
+	done: 'The update is complete. Your own tiddlers are kept. The wiki reloads now.',
+	downloaded: 'This browser cannot change files directly, so the updated wiki was DOWNLOADED. ' +
+		'It contains your own tiddlers: put it in place of your old wiki file ("%0"). Chrome and Edge can do this by themselves.',
+	reloadQuestion: '\n\nThe wiki reloads now. If the browser asks about unsaved changes: "Cancel" keeps this page open with them.',
+	choosing: 'If the browser asks, choose this wiki file and allow saving ...',
+	saving: 'Saving the updated wiki ...'
+};
+config.extensions.RemoteStorage.ownFileHandles = {};
+// The file handles of "save changes" (by local path), or null without file access (Firefox)
+config.extensions.RemoteStorage.wikiFileHandles = function() {
+	if(!window.showOpenFilePicker) return null;
+	var io = config.extensions.fileIO;
+	return io && io.fileHandles ? io.fileHandles : this.ownFileHandles;
+};
+// Promise of { original, write(html) }; rejected (with a readable message) if the user
+// cancels, chooses another file, or does not allow saving
+config.extensions.RemoteStorage.openWikiFile = function(localPath) {
+	var text = this.upgradeText;
+	var handles = this.wikiFileHandles();
+	if(!handles) {
+		return Promise.resolve({
+			original: loadOriginal(localPath),
+			write: function(html) { return saveFile(localPath, html); }
+		});
+	}
+	var known = handles[localPath] && (handles[localPath].load || handles[localPath].save);
+	var ownName = localPath.split(/[\/\\]/).pop();
+	var handle;
+	return Promise.resolve(known || window.showOpenFilePicker().then(function(list) { return list[0]; })).then(function(h) {
+		handle = h;
+		if(handle.name.toLowerCase() !== ownName.toLowerCase()) {
+			delete handles[localPath];   // ask again next time
+			throw new Error(text.wrongFile.replace('%0', handle.name).split('%1').join(ownName));
+		}
+		return handle.requestPermission ? handle.requestPermission({ mode: 'readwrite' }) : 'granted';
+	}).then(function(permission) {
+		if(permission !== 'granted') throw new Error(text.cancelled);
+		return handle.getFile();
+	}).then(function(file) {
+		return file.text();
+	}).then(function(original) {
+		if(!locateStoreArea(original)) {
+			delete handles[localPath];
+			throw new Error(text.notAWiki + handle.name);
+		}
+		handles[localPath] = { load: handle };
+		return {
+			original: original,
+			write: function(html) {
+				return handle.createWritable().then(function(writable) {
+					return writable.write(html).then(function() { return writable.close(); });
+				}).then(function() { return true; });
+			}
+		};
+	});
+};
+// Puts the server file's tiddlers into this wiki (rules: serverWinsOnUpgrade). Nothing is
+// sent to the server. Returns a function that undoes it.
+config.extensions.RemoteStorage.mergeServerWiki = function(html) {
+	var rs = this;
+	var wasDirty = store.isDirty();
+	var changes = [];
+	var serverStore = new TiddlyWiki();
+	serverStore.importTiddlyWiki(html);
+	serverStore.forEachTiddler(function(title, tiddler) {
+		var own = store.fetchTiddler(title);
+		if(own && !rs.serverWinsOnUpgrade(tiddler)) return;
+		changes.push({ title: title, own: own });
+		// TiddlyWiki's own delete: never a delete on the server
+		if(own) originalDeleteTiddler.call(store, title);
+		store.addTiddler(tiddler);
+	});
+	return function undo() {
+		changes.forEach(function(change) {
+			originalDeleteTiddler.call(store, change.title);
+			if(change.own) store.addTiddler(change.own);
+		});
+		store.setDirty(wasDirty);
+	};
+};
+// Returns a promise of true (the wiki file is updated) or false
+config.extensions.RemoteStorage.upgradeInPlace = function(wizard, newHtml) {
+	var rs = this;
+	var text = rs.upgradeText;
+	var localPath = tw.io.getOriginalLocalPath();
+	var undo = null;
+	// Ends without an updated file: the page is put back as it was, then reloaded. With
+	// unsaved changes the browser asks before it reloads (TiddlyWiki's own check).
+	function stop(message) {
+		if(undo) undo();
+		config.saveByDownload = false;
+		config.saveByManualDownload = false;
+		wizard.setButtons([], message);
+		alert(message + (store.isDirty() ? text.reloadQuestion : ''));
+		window.location.reload();
+		return false;
+	}
+	wizard.setButtons([], text.choosing);
+	return Promise.resolve().then(function() {
+		if(!locateStoreArea(newHtml)) throw new Error(text.badDownload);
+		return rs.openWikiFile(localPath);
+	}).then(function(file) {
+		wizard.setButtons([], text.saving);
+		if(!saveFile(getBackupPath(localPath, config.macros.upgrade.backupExtension), file.original)) {
+			throw new Error(text.noBackup);
+		}
+		config.saveByDownload = false;
+		config.saveByManualDownload = false;
+		undo = rs.mergeServerWiki(newHtml);
+		return file.write(updateOriginal(newHtml, null, localPath));
+	}).then(function(saved) {
+		if(!saved) throw new Error(text.cancelled);
+		if(config.saveByDownload || config.saveByManualDownload) {
+			return stop(text.downloaded.replace('%0', localPath));
+		}
+		store.setDirty(false);
+		alert(text.done);
+		window.location.reload();
+		return true;
+	}).catch(function(ex) {
+		// AbortError: the file dialog was closed; NotAllowedError: saving was not allowed
+		var reason = !ex || ex.name === 'AbortError' || ex.name === 'NotAllowedError' ? text.cancelled : ex.message;
+		return stop(text.nothingChanged + '\n\n' + reason);
+	});
+};
+(function() {
+	var rs = config.extensions.RemoteStorage;
+	var up = config.macros.upgrade;
+	if(!up || typeof up.onClickUpgrade !== 'function' || up.onClickUpgrade.remoteStorage) return;
+	var coreOnClickUpgrade = up.onClickUpgrade;
+	var coreOnStartUpgrade = up.onStartUpgrade;
+	function editorsOpen() {
+		if(!story.areAnyDirty()) return false;
+		alert(rs.upgradeText.openEditors);
+		return true;
+	}
+	// "upgrade": only fetch the new file. Unsaved changes are no problem, they are saved
+	// together with the update.
+	up.onClickUpgrade = function(e) {
+		if(!rs.upgradeSourceUrl()) return coreOnClickUpgrade.apply(this, arguments);
+		if(!window.allowSave()) {
+			alert(up.errorCantUpgrade);
+			return false;
+		}
+		if(editorsOpen()) return false;
+		var w = new Wizard(this);
+		var sourceURL = up.getSourceURL();
+		w.setButtons([], up.statusLoadingCore);
+		up.loadLatestCore(function(data, textStatus, xhr) {
+			up.onLoadCore(true, w, xhr.responseText, sourceURL, xhr);
+		}, function(xhr) {
+			up.onLoadCore(false, w, null, sourceURL, xhr);
+		});
+		return false;
+	};
+	up.onClickUpgrade.remoteStorage = true;
+	// "start"
+	up.onStartUpgrade = function(wizard, newHtml) {
+		if(!rs.upgradeSourceUrl()) return coreOnStartUpgrade.apply(this, arguments);
+		if(editorsOpen()) return false;
+		return rs.upgradeInPlace(wizard, newHtml);
+	};
 })();
 
 // Add to backstage

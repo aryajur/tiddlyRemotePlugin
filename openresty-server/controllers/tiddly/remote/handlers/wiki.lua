@@ -1,13 +1,18 @@
 -- GET /wiki/download - the ready-made wiki file for users (step 14c)
 --
 -- Builds a TiddlyWiki Classic file at every download from:
---   html/wiki/base.html                 the empty wiki (TiddlyWiki core + helper plugins,
---                                       made with tools/make_wiki_base.lua)
+--   html/wiki/base.html                 the wiki every user starts from (TiddlyWiki core +
+--                                       the company's plugins). The server's own file:
+--                                       update_server.sh keeps it
 --   html/wiki/zzz_RemoteStoragePlugin.js the CURRENT plugin -> tiddler zzz_RemoteStoragePlugin
 --   the server address                  -> tiddler RemoteStorageServerUrl (plugin 1.16+ uses it,
 --                                          so users never type the Server URL)
 --   html/wiki/tiddlers/*.tid             starter tiddlers (Welcome, SiteTitle, ...);
---                                        %%SERVER_URL%% in their text becomes the address
+--                                        %%SERVER_URL%% in their text becomes the address.
+--                                        A title that base.html already has is skipped
+-- Every title is in the file once. If base.html was saved from a downloaded wiki it has an
+-- old copy of the plugin and the address: they are left out (TiddlyWiki would use the LAST
+-- copy, so the old one would win).
 -- and sends it as an attachment (WIKI_FILE_NAME, default Muhoort-Wiki.html).
 --
 -- The server address is PUBLIC_SERVER_URL from .env (written by setup_tailscale.sh), or else
@@ -42,6 +47,33 @@ local function tiddlerDiv(title, text, tags, stamp)
         stamp .. '" modified="' .. stamp .. '"'
     if tags and tags ~= "" then attrs = attrs .. ' tags="' .. htmlEncode(tags) .. '"' end
     return "<div " .. attrs .. ' changecount="1">\n<pre>' .. htmlEncode(text) .. "</pre>\n</div>\n"
+end
+
+local function divStart(title)
+    return '<div title="' .. htmlEncode(title) .. '"'
+end
+
+-- base without the tiddler (every copy of it) in its store area
+local function dropTiddler(base, title)
+    local from = select(2, base:find(START, 1, true)) + 1
+    while true do
+        local a = base:find(divStart(title), from, true)
+        local stop = base:find("<!--POST-STOREAREA-->", from, true) or #base + 1
+        if not a or a > stop then return base end
+        -- the text inside <pre> is HTML-escaped, so the first "</pre>" ends the tiddler
+        local _, preEnd = base:find("</pre>", a, true)
+        local _, divEnd = base:find("^%s*</div>\r?\n?", (preEnd or #base) + 1)
+        if not divEnd then return base end
+        base = base:sub(1, a - 1) .. base:sub(divEnd + 1)
+        from = a
+    end
+end
+
+local function hasTiddler(base, title)
+    local from = select(2, base:find(START, 1, true)) + 1
+    local a = base:find(divStart(title), from, true)
+    local stop = base:find("<!--POST-STOREAREA-->", from, true) or #base + 1
+    return a ~= nil and a < stop
 end
 
 -- The address the users' wikis talk to (no trailing slash), or nil, reason
@@ -93,13 +125,13 @@ function M.download(path)
         ngx.log(ngx.ERR, log.build_context(), "WIKI: html/wiki/base.html or zzz_RemoteStoragePlugin.js missing")
         return response.error(500, "The wiki file is not available on this server (files missing)")
     end
-    local s, e = base:find(START, 1, true)
-    if not s then
+    if not base:find(START, 1, true) then
         return response.error(500, "html/wiki/base.html is not a TiddlyWiki Classic file")
     end
     local url, why = M.serverUrl()
     if not url then return response.error(500, "Cannot build the wiki file: " .. why) end
 
+    base = dropTiddler(dropTiddler(base, "zzz_RemoteStoragePlugin"), URL_TIDDLER)
     local stamp = os.date("!%Y%m%d%H%M")
     local parts = {
         tiddlerDiv("zzz_RemoteStoragePlugin", plugin, "systemConfig", stamp),
@@ -108,7 +140,7 @@ function M.download(path)
     local seen = { zzz_RemoteStoragePlugin = true, [URL_TIDDLER] = true }
     for _, name in ipairs(tidFiles(dir .. "tiddlers")) do
         local title, text, tags = parseTid(readFile(dir .. "tiddlers/" .. name) or "")
-        if title and not seen[title] then
+        if title and not seen[title] and not hasTiddler(base, title) then
             seen[title] = true
             text = text:gsub("%%%%SERVER_URL%%%%", (url:gsub("%%", "%%%%")))
             parts[#parts + 1] = tiddlerDiv(title, text, tags, stamp)
@@ -118,8 +150,8 @@ function M.download(path)
     end
 
     -- insert right after <div id="storeArea"> (and its line break)
-    local after = e
-    if base:sub(e + 1, e + 1) == "\n" then after = e + 1 end
+    local _, after = base:find(START, 1, true)
+    if base:sub(after + 1, after + 1) == "\n" then after = after + 1 end
     local body = base:sub(1, after) .. table.concat(parts) .. base:sub(after + 1)
 
     local fileName = settings.get("WIKI_FILE_NAME")

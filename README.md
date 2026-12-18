@@ -54,7 +54,8 @@ Three layers decide who sees what:
   user who logged in; the name cannot be changed by hand (after a logout: the last user;
   before the first login: "(not logged in)"). The server signs shared tiddlers itself.
 - **Updates from the server:** backstage -> *upgrade* fetches the newest wiki version
-  (plugins included) from the wiki server and keeps your own tiddlers. The address is
+  (plugins included) from the wiki server, writes it into your own wiki file and keeps your
+  own tiddlers. One backup copy goes to the downloads folder. The address is
   pre-set in backstage -> *tweak* ("Custom URI to download TiddlyWiki core from").
 
 **For administrators (admin panel at `/admin`)**

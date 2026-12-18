@@ -2,10 +2,21 @@
 # Update an installed server to new code (after deploy_server.sh was run once).
 # Copy the NEW source folder to the server first (see deployment/README.md), then:
 #     bash ~/tiddlyWiki-src/deployment/update_server.sh
+#     (option --new-wiki-base: also replace the server's html/wiki/base.html, see below)
 #
 # Steps: database backup -> copy of the current server files -> stop -> copy the new
-# files (.env and logs kept) -> migrations -> start -> health check.
+# files (.env, logs and html/wiki/base.html kept) -> migrations -> start -> health check.
+# html/wiki/base.html is the wiki every user downloads and upgrades from. Plugins are added
+# to it on the server, so the server's file is the master and an update never replaces it.
 # Rollback: see "Rollback" in deployment/README.md (the backup paths are printed at the end).
+
+COPY_OPTIONS=()
+for a in "$@"; do
+    case "$a" in
+        --new-wiki-base) COPY_OPTIONS+=("$a") ;;
+        *) echo "Unknown option: $a"; echo "Usage: $0 [--new-wiki-base]"; exit 1 ;;
+    esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -44,7 +55,7 @@ if [ -f "$TARGET_BACKEND/logs/nginx.pid" ] && ps -p "$(cat "$TARGET_BACKEND/logs
     WAS_RUNNING=true
     "$TARGET_BACKEND/stopNginX.sh" >/dev/null
 fi
-bash "$SCRIPT_DIR/copy_repository.sh" || die "Copy failed. Rollback: see deployment/README.md (files backup: $FILES_BACKUP)"
+bash "$SCRIPT_DIR/copy_repository.sh" "${COPY_OPTIONS[@]}" || die "Copy failed. Rollback: see deployment/README.md (files backup: $FILES_BACKUP)"
 "$TARGET_BACKEND/models/postgresql/migrate.sh" > "$TIDDLY_ROOT/migrate.log" 2>&1
 grep -q "All Done" "$TIDDLY_ROOT/migrate.log" || { tail -n 20 "$TIDDLY_ROOT/migrate.log"; die "Migrations failed (server NOT started). Rollback: deployment/README.md - database backup $DB_BACKUP, files $FILES_BACKUP"; }
 say "[OK] Migrations: $(grep -o 'migration number [0-9]*' "$TIDDLY_ROOT/migrate.log" | tail -1 | grep -o '[0-9]*$' || true) (empty = nothing new)"

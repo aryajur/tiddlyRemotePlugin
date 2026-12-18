@@ -59,7 +59,10 @@ request -> nginx (conf/nginx.conf) -> root.lua -> controller.lua (first matching
 - **Static files:** `/admin/` and `/wiki/` are served by nginx from `html/` with strict
   security headers. `/wiki/download` goes through Lua (`handlers/wiki.lua`): it puts the
   plugin, the tiddler `RemoteStorageServerUrl` (`PUBLIC_SERVER_URL`, or the request's host)
-  and `html/wiki/tiddlers/*.tid` into `base.html`.
+  and `html/wiki/tiddlers/*.tid` into `base.html`. Copies of the plugin and the address inside
+  `base.html` are left out; a `.tid` whose title is in `base.html` is skipped. On an installed
+  server `base.html` is the master (plugins are added there): `copy_repository.sh` never
+  overwrites it, except with `--new-wiki-base`.
 - **Reply envelope** (every API answer): `{RESP: "SUCCESS"|"ERROR", CODE, MSG, DATA, META}`.
   The plugin's `unwrap()` also accepts raw JSON (older servers).
 - **Auth:** `POST /api/login` returns a token. The database stores only its hash (table
@@ -131,9 +134,13 @@ history: the nightly backup is the only way back.
   `txtUpgradeCoreURI` (tweak "Custom URI to download TiddlyWiki core from") with
   `<address>/wiki/download` at start and in `getSourceURL` (`applyUpgradeUrl`); an own value
   typed there wins. Plugin-set values of `txtUpgradeCoreURI` and the locked `txtUserName`
-  are kept out of TiddlyWiki's options cookie (`tw.options.hasDefaultValue` wrapper). The plugin
-  replaces `window.upgradeFrom`: a tiddler in both files keeps the user's version, except
-  `systemConfig` tiddlers and `RemoteStorageServerUrl`, which come from the server.
+  are kept out of TiddlyWiki's options cookie (`tw.options.hasDefaultValue` wrapper).
+  TiddlyWiki's own upgrade writes with `window.saveFile`, a download in Chrome/Edge, so the
+  plugin replaces `onClickUpgrade` / `onStartUpgrade` (`upgradeInPlace`): open and check the
+  user's file through the file handles of ContinuousSavingPlugin, one backup download, merge the
+  server's tiddlers into the store (`mergeServerWiki`), write, reload; every failure undoes the
+  merge. A tiddler in both files keeps the user's version, except `systemConfig` tiddlers and
+  `RemoteStorageServerUrl`, which come from the server (`serverWinsOnUpgrade`).
 - **localStorage keys:** `RemoteStorage.serverUrl`, `.authToken`, `.username`, `.lastUser`,
   `.pendingChanges`, `.autoSync`, `.lazyLoading`, `.searchRemote`, `.cacheTimeout`, `.apiKey`.
 - **Offline queue:** used when the browser reports offline (`navigator.onLine`). A server

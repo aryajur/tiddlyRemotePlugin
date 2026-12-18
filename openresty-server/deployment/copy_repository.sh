@@ -5,6 +5,8 @@
 #
 #     deployment/copy_repository.sh               copy + production nginx.conf
 #     deployment/copy_repository.sh --keep-nginx  copy, keep the installed nginx.conf as it is
+#     deployment/copy_repository.sh --new-wiki-base  copy, and take html/wiki/base.html from the
+#                                                 new code (normally the server's own is kept)
 #     deployment/copy_repository.sh --config-only no copy: only rewrite the installed nginx.conf
 #                                                 from .env (after changing NGINX_LISTEN; then
 #                                                 restart the server)
@@ -13,7 +15,8 @@
 # $TIDDLY_ROOT/backend.
 #
 # KEPT in the install folder (never overwritten or deleted): .env, logs/, nginx *_temp/
-# folders; with --keep-nginx also conf/nginx.conf.
+# folders, html/wiki/base.html (the wiki every user gets: plugins are added to it on the
+# server); with --keep-nginx also conf/nginx.conf.
 #
 # nginx.conf for production (from the settings in the installed .env):
 #   listen       NGINX_LISTEN - ADDRESS:PORT, several separated by COMMAS (no spaces), e.g.
@@ -26,11 +29,13 @@
 
 KEEP_NGINX=false
 CONFIG_ONLY=false
+NEW_WIKI_BASE=false
 for a in "$@"; do
     case "$a" in
         --keep-nginx) KEEP_NGINX=true ;;
         --config-only) CONFIG_ONLY=true ;;
-        *) echo "Unknown option: $a"; echo "Usage: $0 [--keep-nginx | --config-only]"; exit 1 ;;
+        --new-wiki-base) NEW_WIKI_BASE=true ;;
+        *) echo "Unknown option: $a"; echo "Usage: $0 [--keep-nginx | --config-only] [--new-wiki-base]"; exit 1 ;;
     esac
 done
 
@@ -116,6 +121,17 @@ EXCLUDES=(--exclude='.git' --exclude='/.env' --exclude='/logs/' --exclude='/*_te
 if $KEEP_NGINX && [ -f "$TARGET_BACKEND/conf/nginx.conf" ]; then
     EXCLUDES+=(--exclude='/conf/nginx.conf')
     log_info "--keep-nginx: the installed conf/nginx.conf is kept"
+fi
+# The server's own wiki file for new users is never rolled back by an update
+WIKI_BASE="html/wiki/base.html"
+if [ -s "$TARGET_BACKEND/$WIKI_BASE" ] && ! $NEW_WIKI_BASE; then
+    EXCLUDES+=(--exclude="/$WIKI_BASE")
+    if cmp -s "$SOURCE_ROOT/$WIKI_BASE" "$TARGET_BACKEND/$WIKI_BASE"; then
+        log_info "$WIKI_BASE: the server's file and the new code's are the same"
+    else
+        log_info "$WIKI_BASE: the server's own file is KEPT (it differs from the one in the new code;"
+        log_info "to take the new code's instead: option --new-wiki-base)"
+    fi
 fi
 # --delete: files removed from the project are removed here too (excluded ones are kept)
 if ! rsync -a --delete "${EXCLUDES[@]}" "$SOURCE_ROOT"/ "$TARGET_BACKEND"/; then
